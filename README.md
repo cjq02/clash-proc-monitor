@@ -97,7 +97,7 @@ $env:MIHOMO_SECRET = "你的secret"
 
 ```bash
 # 某台设备、某条订阅下的进程排行
-curl "http://127.0.0.1:18081/api/aggregate?start=...&end=...&dimension=proc&exclude_direct=1&f_device=LAPTOP-CJQ&f_sub=trojanflare"
+curl "http://127.0.0.1:18081/api/aggregate?start=...&end=...&dimension=proc&exclude_direct=1&f_device=CJQ-LAPTOP&f_sub=trojanflare"
 ```
 - 返回：`{upload, download, total, truncated, items:[{label, upload, download, total, minutes}]}`
 
@@ -127,7 +127,7 @@ mysql -uroot -p < schema.sql
 
 ```powershell
 .\clash-proc-monitor.exe `
-  -device LAPTOP-CJQ `
+  -device CJQ-LAPTOP `
   -sub-file "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml" `
   -mysql-dsn "clash:<password>@tcp(<host>:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
 ```
