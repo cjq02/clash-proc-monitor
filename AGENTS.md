@@ -38,7 +38,8 @@
 ## 面板状态（web/index.html）
 
 - `picked`：维度选择（`proc`/`host`/`rule`/`chain`/`ip`/`day`）；`trail`：过滤链 `[{dim,value}]`；`hours`、`excludeDirect` 共同写进 URL，刷新可还原。
-- `currentDim()` **由 trail 最后一项推导**，不是按长度硬编码：空 → 设备，`device` → 订阅，`sub` → `picked`，`day` → 域名（点进某天后看当天明细）。加新维度时按这个思路接，别再加 `trail.length === N` 的分支。
+- `currentDim()` **由 trail 最后一项推导**，不是按长度硬编码：空 → 设备，`device` → 订阅，`sub` / `day` → `picked`（点某天会把 `picked` 切成 `host`，所以默认看当天域名）。加新维度时按这个思路接，别再加 `trail.length === N` 的分支。
+- **按天按整天算**：`isDayView()`（`picked === 'day'` 或 trail 里有 `day`）时 `range()` 从本地 0 点往前推 `days = round(hours/24)` 天，避免滚动窗口把最早那天截断；此时 1 小时 / 6 小时按钮置灰，24 小时按钮文案变「今天」。其它维度仍是滚动小时窗口。
 - **面包屑 = 过滤器**：点某项会 `trail.slice(0, lv)`，即移除该项及其之后的所有过滤，回到它所在那一层的列表。之前写成 `lv + 1`（保留该项）导致点最后一项是空操作，别改回去。
 - `picked === 'day'` 是模式开关：不要求先选设备/订阅，直接按天出总量；点某天会把 `picked` 切成 `host` 继续下钻。按天的行优先按日期升序排（其余维度按总量降序）。
 

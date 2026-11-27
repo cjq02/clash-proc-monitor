@@ -86,13 +86,24 @@
 <script>
 const DIM_NAMES = { device: '设备', sub: '订阅', proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期' };
 const HOUR_CHOICES = [1, 6, 24, 72, 168, 720];
+const HOUR_LABELS = { 1: '1 小时', 6: '6 小时', 24: '24 小时', 72: '3 天', 168: '7 天', 720: '30 天' };
+const DAY_MS = 86400000;
 let hours = 24;
 let picked = 'proc';        // 维度切换：进程/域名/... 或按天(day)
 let excludeDirect = true;
 let trail = [];             // [{dim, value}] 逐层过滤
 
 const $ = id => document.getElementById(id);
-const range = () => { const end = Date.now(); return { start: end - hours * 3600 * 1000, end }; };
+// 按天视图（含点进某一天）按整天算，其它维度仍是滚动小时窗口
+const isDayView = () => picked === 'day' || trail.some(t => t.dim === 'day');
+
+function range() {
+  const end = Date.now();
+  if (!isDayView()) return { start: end - hours * 3600 * 1000, end };
+  const days = Math.max(1, Math.round(hours / 24));
+  const midnight = new Date(end).setHours(0, 0, 0, 0);
+  return { start: midnight - (days - 1) * DAY_MS, end }; // 从本地 0 点往前推，避免边界天被截断
+}
 
 // ---- URL state ----
 function readState() {
@@ -110,6 +121,7 @@ function readState() {
       .map(d => ({ dim: d, value: p.get('f_' + d) || '' }))
       .filter(t => t.value !== '');
   }
+  if (picked === 'day' && hours < 24) hours = 24; // 按天没有小时窗口，最小「今天」
 }
 
 function writeState() {
@@ -125,7 +137,13 @@ function writeState() {
 }
 
 function applyUI() {
-  document.querySelectorAll('[data-h]').forEach(x => x.classList.toggle('on', +x.dataset.h === hours));
+  const day = isDayView();
+  document.querySelectorAll('[data-h]').forEach(x => {
+    const h = +x.dataset.h;
+    x.classList.toggle('on', h === hours);
+    x.disabled = day && h < 24;                                  // 按天只能选整天
+    x.textContent = day && h === 24 ? '今天' : HOUR_LABELS[h];
+  });
   document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x.dataset.d === picked));
   $('noproxy').classList.toggle('on', excludeDirect);
 }
@@ -137,7 +155,7 @@ function currentDim() {
   if (!last) return 'device';
   if (last.dim === 'device') return 'sub';
   if (last.dim === 'sub') return picked;
-  if (last.dim === 'day') return 'host';      // 从某一天点进去，看当天域名
+  if (last.dim === 'day') return picked;      // 点进某一天，按当前维度看明细(默认已被切成 host)
   return picked === 'host' ? 'proc' : 'host';
 }
 const canDrill = () => trail.length < 3;
@@ -160,15 +178,16 @@ function escapeHtml(s) {
 
 document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
   hours = +b.dataset.h;
-  document.querySelectorAll('[data-h]').forEach(x => x.classList.toggle('on', x === b));
+  applyUI();
   writeState();
   load();
 });
 
 document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
   picked = b.dataset.d;
-  document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x === b));
+  if (picked === 'day' && hours < 24) hours = 24;  // 按天最小窗口是「今天」
   if (trail.length > 2) trail = trail.slice(0, 2);
+  applyUI();
   writeState();
   renderCrumb();
   load();
