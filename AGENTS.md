@@ -35,6 +35,8 @@
 5b. **`day` 是伪维度**：不参与 `key`，聚合时从 `Minute` 现算。JSONL / 内存走 `labelOf` 里的 `time.Unix(r.Minute, 0).Format("2006-01-02")`；MySQL 走 `dayExpr()`——把 `ts` 加上**进程时区偏移**再按 86400 折天，故意不依赖 MySQL 会话时区，保证两条路径切天一致。`columnOf` 里没有它，但 `dimOrDefault`、`parseFilters`（`f_day=`）、`mysqlStore.query` 都单独放行。
 5c. **过滤是多值的**：`filter{Dim, Vals}`；MySQL 拼 `col IN (?,?)`，JSONL 走 `matchFilters` 逐值比对。同一个 `f_device=` 可以重复出现，别假设只有一个值。
 5d. **倍率只在节点名里**：mihomo 不提供倍率字段，只能从 `chain` 字符串里抠「倍率:X」（如 `新加坡-PRO-FW-SG1-流量倍率:1`）。MySQL 用 `multExpr`（`CASE` + `SUBSTRING_INDEX`，认半角/全角冒号，解析失败或 0 都回落到 1），JSONL / 内存用 `multiplierOf`（正则）；**两边规则必须一致**，`main_test.go` 里有对应用例。只有请求带 `weighted=1` 时才乘，DIRECT 名字里没有倍率所以永远是 1x。`up * multExpr` 是 DECIMAL，扫回 Go 前要 `CAST(ROUND(...) AS SIGNED)`。
+5e. **首轮只登记基线**：`aggregator.primed`，第一次 `ingest` 只写 `seen` 不计数。否则每次重启都会把启动前存活连接的**整段累计值**当成一轮增量，总量会被顶高一大截（实测一次重启能多出几十 MB）。
+5f. **采样间隔决定准确度**：`/connections` 只返回**当前存活**的连接，连接在两次轮询之间关掉就永久丢失。实测（限速 40MB 单连接 / 40×1MB 短连接）：3s 只抓到 3~10%，200ms 62%，100ms 88~93%，50ms 99%（代价 2.4% / 4.6% 单核 CPU）。所以默认 `100ms`，别随手调回 3s。长连接两种间隔都准（误差 <1%）。
 6. **零外部依赖**：不要轻易引第三方库，单二进制 + 无 CGO 是这个项目的卖点。
 
 ## 面板状态（web/index.html）

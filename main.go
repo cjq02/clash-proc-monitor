@@ -97,6 +97,7 @@ type aggregator struct {
 	seen    map[string]*seenConn
 	dirty   map[key]struct{}
 	retain  time.Duration
+	primed  bool // 第一轮只登记基线，避免把启动前连接的累计值算成增量
 }
 
 func newAggregator(retain time.Duration) *aggregator {
@@ -117,6 +118,16 @@ func (a *aggregator) ingest(cs []conn, device, sub string) {
 	now := time.Now().Unix() / 60 * 60
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
+	if !a.primed {
+		// 启动前就存在的连接只登记基线，不把它们的累计值当成一轮增量。
+		// 否则每次重启都会把长连接的整段历史重新计一遍（会把总量顶高好几倍）。
+		for _, c := range cs {
+			a.seen[c.ID] = &seenConn{up: c.Upload, down: c.Download}
+		}
+		a.primed = true
+		return
+	}
 
 	alive := make(map[string]struct{}, len(cs))
 	for _, c := range cs {
@@ -695,7 +706,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:18081", "dashboard listen address")
 	api := flag.String("mihomo", "http://127.0.0.1:9097", "mihomo external controller base URL")
 	secret := flag.String("secret", os.Getenv("MIHOMO_SECRET"), "mihomo API secret")
-	interval := flag.Duration("interval", 3*time.Second, "poll interval")
+	interval := flag.Duration("interval", 100*time.Millisecond, "poll interval (shorter catches more short-lived connections)")
 	flush := flag.Duration("flush", time.Minute, "flush interval")
 	retain := flag.Duration("retain", 48*time.Hour, "in-memory retention")
 	dir := flag.String("data", "data", "JSONL data directory (used when -mysql-dsn is empty)")

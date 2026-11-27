@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestAggregateWeighted(t *testing.T) {
 	rows := []row{
@@ -28,6 +31,22 @@ func TestAggregateWeighted(t *testing.T) {
 
 	if up, down := sumRows(rows, true); up != 260 || down != 460 {
 		t.Fatalf("sumRows weighted = %d/%d, want 260/460", up, down)
+	}
+}
+
+func TestIngestPrimesBaseline(t *testing.T) {
+	a := newAggregator(time.Hour)
+	first := []conn{{ID: "c1", Upload: 1000, Download: 2000, Metadata: metadata{Process: "p", Host: "h"}}}
+	a.ingest(first, "dev", "sub")
+	if rows := a.takeDirty(); len(rows) != 0 {
+		t.Fatalf("启动首轮不应计数，却写入了 %d 行", len(rows))
+	}
+
+	second := []conn{{ID: "c1", Upload: 1500, Download: 2600, Metadata: metadata{Process: "p", Host: "h"}}}
+	a.ingest(second, "dev", "sub")
+	rows := a.takeDirty()
+	if len(rows) != 1 || rows[0].Up != 500 || rows[0].Down != 600 {
+		t.Fatalf("增量应为 500/600，得到 %+v", rows)
 	}
 }
 

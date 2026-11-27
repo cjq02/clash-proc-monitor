@@ -72,7 +72,7 @@ $env:MIHOMO_SECRET = "你的secret"
 | `-listen` | `127.0.0.1:18081` | Web 面板监听地址 |
 | `-mihomo` | `http://127.0.0.1:9097` | mihomo 外部控制器地址 |
 | `-secret` | `$MIHOMO_SECRET` | Bearer Token |
-| `-interval` | `3s` | 轮询间隔 |
+| `-interval` | `100ms` | 轮询间隔。越短越不容易漏掉短连接（实测 3s ≈ 只抓到 3~10%，100ms ≈ 88~93%，50ms ≈ 99%，代价约 2%~5% 单核 CPU） |
 | `-flush` | `1m` | 落盘间隔 |
 | `-retain` | `48h` | 内存保留时长（JSONL 模式下查询范围上限） |
 | `-data` | `data` | JSONL 数据目录（不配 MySQL 时使用） |
@@ -172,7 +172,7 @@ data/2026-11-27.jsonl
 
 ## 实现要点
 
-1. 每 `-interval` 拉一次 `/connections`，按连接 id 记 `upload/download` 的上次值，只累加增量
+1. 每 `-interval` 拉一次 `/connections`，按连接 id 记 `upload/download` 的上次值，只累加增量；启动后的第一轮只登记基线，不把启动前就存在的连接的累计值算进来
 2. 负增量（计数器重置）按 0 处理，避免数据被拉低
 3. 聚合键：`分钟 + 进程 + 域名 + 规则 + 节点 + IP`
 4. 每 `-flush` 把当前所有桶追加写入 `data/YYYY-MM-DD.jsonl`，并清理超过 `-retain` 的桶
