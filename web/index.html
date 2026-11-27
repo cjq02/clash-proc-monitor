@@ -55,7 +55,8 @@
   <button data-d="rule">规则</button>
   <button data-d="chain">节点</button>
   <button data-d="ip">IP</button>
-  <button id="export" class="spacer">导出 CSV</button>
+  <button id="noproxy" class="spacer">排除直连</button>
+  <button id="export">导出 CSV</button>
 </div>
 
 <div class="crumb" id="crumb">
@@ -82,6 +83,7 @@
 <script>
 const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP' };
 let hours = 24, dim = 'proc';
+let excludeDirect = false;
 let drill = null; // { primary, value, secondary }
 
 const $ = id => document.getElementById(id);
@@ -115,10 +117,17 @@ document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
 
 $('back').onclick = () => { drill = null; refreshCrumb(); load(); };
 
+$('noproxy').onclick = () => {
+  excludeDirect = !excludeDirect;
+  $('noproxy').classList.toggle('on', excludeDirect);
+  load();
+};
+
 $('export').onclick = () => {
   const r = range();
   let url = `/api/export?start=${r.start}&end=${r.end}&dimension=${drill ? drill.secondary : dim}`;
   if (drill) url += `&primary=${encodeURIComponent(drill.primary)}&value=${encodeURIComponent(drill.value)}`;
+  if (excludeDirect) url += '&exclude_direct=1';
   window.location.href = url;
 };
 
@@ -132,7 +141,7 @@ function refreshCrumb() {
 
 async function load() {
   const r = range();
-  const base = `start=${r.start}&end=${r.end}&limit=200`;
+  const base = `start=${r.start}&end=${r.end}&limit=200${excludeDirect ? '&exclude_direct=1' : ''}`;
   const url = drill
     ? `/api/drill?${base}&primary=${encodeURIComponent(drill.primary)}&value=${encodeURIComponent(drill.value)}&secondary=${drill.secondary}`
     : `/api/aggregate?${base}&dimension=${dim}`;

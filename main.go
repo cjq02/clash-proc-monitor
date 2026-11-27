@@ -32,7 +32,6 @@ type metadata struct {
 	ProcessPath   string   `json:"processPath"`
 	Rule          string   `json:"rule"`
 	RulePayload   string   `json:"rulePayload"`
-	Chains        []string `json:"chains"`
 	Network       string   `json:"network"`
 	Type          string   `json:"type"`
 }
@@ -41,6 +40,10 @@ type conn struct {
 	ID       string   `json:"id"`
 	Upload   int64    `json:"upload"`
 	Download int64    `json:"download"`
+	// Chains is the outbound chain: ["DIRECT"] for direct connections,
+	// ["<节点名>", "<策略组>"] when it goes through the proxy.
+	Chains   []string `json:"chains"`
+	Rule     string   `json:"rule"`
 	Metadata metadata `json:"metadata"`
 }
 
@@ -130,9 +133,10 @@ func (a *aggregator) ingest(cs []conn) {
 		if proc == "" {
 			proc = "unknown"
 		}
+		// chains[0] is the real outbound: "DIRECT" or a node name.
 		chain := ""
-		if n := len(c.Metadata.Chains); n > 0 {
-			chain = c.Metadata.Chains[n-1]
+		if len(c.Chains) > 0 {
+			chain = c.Chains[0]
 		}
 		k := key{
 			Minute: now,
@@ -328,6 +332,27 @@ func aggregate(rows []row, dim, filterDim, filterVal string) []aggItem {
 	return out
 }
 
+// dropDirect removes connections whose outbound chain is DIRECT, i.e. traffic
+// that never touched the subscription.
+func dropDirect(rows []row) []row {
+	out := make([]row, 0, len(rows))
+	for _, r := range rows {
+		if strings.EqualFold(r.Chain, "DIRECT") {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func isTrue(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 func sumRows(rows []row) (up, down int64) {
 	for _, r := range rows {
 		up += r.Up
@@ -463,11 +488,15 @@ func main() {
 		from, to := parseRange(q)
 		dim := dimOrDefault(q.Get("dimension"))
 		rows, truncated := collect(from, to)
+		exclude := isTrue(q.Get("exclude_direct"))
+		if exclude {
+			rows = dropDirect(rows)
+		}
 		items := aggregate(rows, dim, "", "")
 		items = applyLimit(items, q.Get("limit"))
 		up, down := sumRows(rows)
 		writeJSON(w, map[string]any{
-			"start": from, "end": to, "dimension": dim,
+			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude,
 			"upload": up, "download": down, "total": up + down,
 			"truncated": truncated, "items": items,
 		})
@@ -485,8 +514,12 @@ func main() {
 			return
 		}
 		rows, truncated := collect(from, to)
+		exclude := isTrue(q.Get("exclude_direct"))
 		filtered := make([]row, 0, len(rows))
 		for _, x := range rows {
+			if exclude && strings.EqualFold(x.Chain, "DIRECT") {
+				continue
+			}
 			if labelOf(x, primary) == value {
 				filtered = append(filtered, x)
 			}
@@ -496,7 +529,8 @@ func main() {
 		up, down := sumRows(filtered)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "primary": primary, "value": value,
-			"secondary": secondary, "upload": up, "download": down, "total": up + down,
+			"secondary": secondary, "exclude_direct": exclude,
+			"upload": up, "download": down, "total": up + down,
 			"truncated": truncated, "items": items,
 		})
 	})
@@ -509,6 +543,9 @@ func main() {
 		primary := q.Get("primary")
 		value := q.Get("value")
 		rows, _ := collect(from, to)
+		if isTrue(q.Get("exclude_direct")) {
+			rows = dropDirect(rows)
+		}
 		items := aggregate(rows, dim, primary, value)
 
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
