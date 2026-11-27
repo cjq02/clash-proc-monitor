@@ -55,7 +55,7 @@
   <button data-d="rule">规则</button>
   <button data-d="chain">节点</button>
   <button data-d="ip">IP</button>
-  <button id="noproxy" class="spacer">排除直连</button>
+  <button id="noproxy" class="on spacer" title="关闭后会把 DIRECT 直连流量也算进来">仅看代理流量</button>
   <button id="export">导出 CSV</button>
 </div>
 
@@ -83,7 +83,7 @@
 <script>
 const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP' };
 let hours = 24, dim = 'proc';
-let excludeDirect = false;
+let excludeDirect = true; // 默认只看走代理的流量（订阅流量）
 let drill = null; // { primary, value, secondary }
 
 const $ = id => document.getElementById(id);
