@@ -79,6 +79,21 @@ curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.
 
 Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-process-mode: always`，然后**重启 Clash Verge**。
 
+## 分流规则（大流量走直连）
+
+2026-11-27 加的直连规则放在 Clash Verge 的「规则」扩展里，每个订阅 profile 各一份：
+
+| 订阅 | 文件 |
+|---|---|
+| trojanflare（当前） | `profiles/r8NQiTBofWqV.yaml` |
+| xsus | `profiles/rl8bGW8gdCgl.yaml` |
+
+内容是 `prepend` 列表：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` → `DIRECT`。
+
+- **怎么挑域名**：先用 mihomo 的 `/proxies/DIRECT/delay?url=https://<域名>/` 探直连可达性。实测 `binance.com`、`google.com`、`chatgpt.com`、`telegram` 直连不通，加进去只会更慢
+- **直连的代价**：本机直连 CF 下载 ~1.7 MB/s、上传 ~3.1 MB/s，走新加坡节点是 ~10 MB/s / ~7.2 MB/s。省额度但慢 2~6 倍，`opencode.ai`（占 80% 流量）是拿速度换额度
+- **怎么生效**：mihomo 以服务运行，`PUT /configs` 的 `path` 受 SAFE_PATHS 限制（只放行 `C:\ProgramData\clash-verge-service\users\<hash>\runtime`），得把整份配置塞进请求体 `{"payload": "<yaml 全文>"}` 热加载；或者重启 Clash Verge 让它重新生成运行时配置
+
 ## 坑
 
 - 端口 8080 / 18080 / 18888 在本机已被占用，测试用 **18081**
