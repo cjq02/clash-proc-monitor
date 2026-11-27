@@ -365,7 +365,13 @@ var columnOf = map[string]string{
 	"chain": "chain", "ip": "ip", "sub": "sub", "device": "device",
 }
 
-func (m *mysqlStore) query(dim, filterDim, filterVal string, excludeDirect bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
+// filter narrows a query to one dimension value, e.g. device = "LAPTOP-CJQ".
+type filter struct {
+	Dim string
+	Val string
+}
+
+func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
 	col, ok := columnOf[dim]
 	if !ok {
 		col = "host"
@@ -375,11 +381,13 @@ func (m *mysqlStore) query(dim, filterDim, filterVal string, excludeDirect bool,
 	if excludeDirect {
 		where = append(where, "chain <> 'DIRECT'")
 	}
-	if filterDim != "" && filterVal != "" {
-		if fc, ok := columnOf[filterDim]; ok {
-			where = append(where, fc+" = ?")
-			args = append(args, filterVal)
+	for _, f := range filters {
+		fc, ok := columnOf[f.Dim]
+		if !ok {
+			continue
 		}
+		where = append(where, fc+" = ?")
+		args = append(args, f.Val)
 	}
 	cond := strings.Join(where, " AND ")
 
@@ -455,11 +463,20 @@ func labelOf(r row, dim string) string {
 	return v
 }
 
-func aggregate(rows []row, dim, filterDim, filterVal string) []aggItem {
+func matchFilters(r row, filters []filter) bool {
+	for _, f := range filters {
+		if labelOf(r, f.Dim) != f.Val {
+			return false
+		}
+	}
+	return true
+}
+
+func aggregate(rows []row, dim string, filters []filter) []aggItem {
 	acc := make(map[string]*aggItem)
 	minutes := make(map[string]map[int64]struct{})
 	for _, r := range rows {
-		if filterDim != "" && labelOf(r, filterDim) != filterVal {
+		if !matchFilters(r, filters) {
 			continue
 		}
 		label := labelOf(r, dim)
@@ -674,9 +691,9 @@ func main() {
 		up, down  int64
 		truncated bool
 	}
-	queryFn := func(dim, filterDim, filterVal string, exclude bool, from, to int64, limit int) result {
+	queryFn := func(dim string, filters []filter, exclude bool, from, to int64, limit int) result {
 		if my != nil {
-			items, up, down, trunc, err := my.query(dim, filterDim, filterVal, exclude, from, to, limit)
+			items, up, down, trunc, err := my.query(dim, filters, exclude, from, to, limit)
 			if err != nil {
 				log.Printf("query error: %v", err)
 				return result{}
@@ -705,7 +722,7 @@ func main() {
 		if exclude {
 			rows = dropDirect(rows)
 		}
-		items := aggregate(rows, dim, filterDim, filterVal)
+		items := aggregate(rows, dim, filters)
 		if limit > 0 && len(items) > limit {
 			items = items[:limit]
 		}
@@ -742,9 +759,11 @@ func main() {
 		dim := dimOrDefault(q.Get("dimension"))
 		exclude := isTrue(q.Get("exclude_direct"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		res := queryFn(dim, "", "", exclude, from, to, limit)
+		filters := parseFilters(q)
+		res := queryFn(dim, filters, exclude, from, to, limit)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude,
+			"filters": filters,
 			"upload": res.up, "download": res.down, "total": res.up + res.down,
 			"truncated": res.truncated, "items": res.items,
 		})
@@ -758,7 +777,8 @@ func main() {
 		secondary := dimOrDefault(q.Get("secondary"))
 		exclude := isTrue(q.Get("exclude_direct"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		res := queryFn(secondary, primary, value, exclude, from, to, limit)
+		filters := append(parseFilters(q), filter{Dim: primary, Val: value})
+		res := queryFn(secondary, filters, exclude, from, to, limit)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "primary": primary, "value": value,
 			"secondary": secondary, "exclude_direct": exclude,
@@ -774,7 +794,11 @@ func main() {
 		primary := q.Get("primary")
 		value := q.Get("value")
 		exclude := isTrue(q.Get("exclude_direct"))
-		res := queryFn(dim, primary, value, exclude, from, to, 0)
+		filters := parseFilters(q)
+		if primary != "" && value != "" {
+			filters = append(filters, filter{Dim: primary, Val: value})
+		}
+		res := queryFn(dim, filters, exclude, from, to, 0)
 
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="traffic-%s-%s.csv"`,
@@ -810,6 +834,18 @@ func parseRange(q map[string][]string) (from, to int64) {
 		from, to = to, from
 	}
 	return
+}
+
+// parseFilters reads f_device / f_sub / f_proc / ... query params.
+func parseFilters(q map[string][]string) []filter {
+	dims := []string{"device", "sub", "proc", "host", "rule", "chain", "ip"}
+	out := make([]filter, 0, len(dims))
+	for _, d := range dims {
+		if v := q["f_"+d]; len(v) > 0 && v[0] != "" {
+			out = append(out, filter{Dim: d, Val: v[0]})
+		}
+	}
+	return out
 }
 
 func dimOrDefault(d string) string {

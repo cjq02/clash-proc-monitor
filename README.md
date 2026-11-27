@@ -14,7 +14,8 @@ Telegram.exe    6.3 KB      35.9 KB     42.2 KB
 ## 特性
 
 - **进程维度**：直接显示 `opencode.exe` / `msedge.exe` 这类进程名，而不是一串域名
-- **多维度切换**：进程 / 域名 / 规则 / 节点 / **订阅** / **设备** / IP
+- **层级下钻**：面板固定按 **设备 → 订阅 → 维度**（进程 / 域名 / 规则 / 节点 / IP）逐层展开，面包屑可随时回退
+- **多维度切换**：进程 / 域名 / 规则 / 节点 / 订阅 / 设备 / IP
 - **多设备汇总**：每台机器一个 agent，数据写进同一个 MySQL，面板可以按「设备」「订阅」分组看
 - **点击下钻**：点某个进程，直接看它访问了哪些域名；点域名又能看是哪些进程在用
 - **默认只看订阅流量**：面板默认过滤掉 `DIRECT` 直连（mihomo 每条连接都带出口链），一键可切回「含直连」
@@ -89,6 +90,12 @@ $env:MIHOMO_SECRET = "你的secret"
 - `start` / `end`：Unix 时间戳，秒或毫秒都支持（毫秒会自动折算）
 - `dimension` / `primary` / `secondary`：`proc` / `host` / `rule` / `chain` / `ip`
 - `exclude_direct=1`：只统计走代理的流量（排除 `DIRECT`）。**API 默认包含直连，面板默认排除**
+- 任意过滤：`f_device=`、`f_sub=`、`f_proc=`、`f_host=`、`f_rule=`、`f_chain=`、`f_ip=`，可叠加
+
+```bash
+# 某台设备、某条订阅下的进程排行
+curl "http://127.0.0.1:18081/api/aggregate?start=...&end=...&dimension=proc&exclude_direct=1&f_device=LAPTOP-CJQ&f_sub=trojanflare"
+```
 - 返回：`{upload, download, total, truncated, items:[{label, upload, download, total, minutes}]}`
 
 例子：

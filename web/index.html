@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clash 进程流量监控</title>
+<title>Clash 流量监控</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -11,23 +11,27 @@
          background: #14161a; color: #e6e8eb; }
   h1 { font-size: 18px; margin: 0 0 4px; }
   .sub { color: #8b939e; font-size: 12px; margin-bottom: 18px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
   button { background: #22262d; color: #cfd4da; border: 1px solid #2f353d; border-radius: 6px;
            padding: 5px 12px; cursor: pointer; font-size: 13px; }
   button.on { background: #2d6cdf; border-color: #2d6cdf; color: #fff; }
   button:hover { border-color: #4a94ff; }
+  button:disabled { opacity: .35; cursor: not-allowed; border-color: #2f353d; }
   .stats { display: flex; gap: 18px; margin: 0 0 14px; color: #9aa3ad; font-size: 13px; align-items: center; }
   .stats b { color: #e6e8eb; font-weight: 600; }
-  .crumb { background: #1b2531; border: 1px solid #24374d; border-radius: 6px; padding: 6px 10px;
-           margin-bottom: 12px; display: none; align-items: center; gap: 10px; font-size: 13px; }
-  .crumb.on { display: flex; }
-  .crumb code { color: #7fb2ff; }
+  .crumb { background: #1b2531; border: 1px solid #24374d; border-radius: 6px; padding: 7px 10px;
+           margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+  .crumb a { color: #7fb2ff; cursor: pointer; text-decoration: none; }
+  .crumb a:hover { text-decoration: underline; }
+  .crumb .sep { color: #4c5666; }
+  .crumb code { color: #e6e8eb; background: #24313f; }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #23272e; }
   th { color: #8b939e; font-weight: 500; font-size: 12px; position: sticky; top: 0; background: #14161a; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   tr.row:hover td { background: #1a1e24; cursor: pointer; }
   tr.row:hover td:first-child { color: #7fb2ff; }
+  tr.row.leaf:hover td { cursor: default; }
   .bar-cell { position: relative; }
   .bar-fill { position: absolute; left: 0; top: 4px; bottom: 4px; background: #2d6cdf33; border-radius: 3px; }
   .err { color: #ff6b6b; }
@@ -36,8 +40,8 @@
 </style>
 </head>
 <body>
-<h1>Clash 进程流量监控</h1>
-<div class="sub">数据来自 mihomo <code>/connections</code>，分钟级聚合；点任意行可下钻</div>
+<h1>Clash 流量监控</h1>
+<div class="sub">设备 → 订阅 → 维度，逐层下钻；数据来自 mihomo <code>/connections</code>，分钟级聚合</div>
 
 <div class="bar">
   <span>时间范围</span>
@@ -54,17 +58,12 @@
   <button data-d="host">域名</button>
   <button data-d="rule">规则</button>
   <button data-d="chain">节点</button>
-  <button data-d="sub">订阅</button>
-  <button data-d="device">设备</button>
   <button data-d="ip">IP</button>
   <button id="noproxy" class="on spacer" title="关闭后会把 DIRECT 直连流量也算进来">仅看代理流量</button>
   <button id="export">导出 CSV</button>
 </div>
 
-<div class="crumb" id="crumb">
-  <span id="crumb-text"></span>
-  <button id="back">← 返回</button>
-</div>
+<div class="crumb" id="crumb"></div>
 
 <div class="stats">
   <span>上传 <b id="s-up">-</b></span>
@@ -83,13 +82,27 @@
 </table>
 
 <script>
-const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', sub: '订阅', device: '设备', ip: 'IP' };
-let hours = 24, dim = 'proc';
-let excludeDirect = true; // 默认只看走代理的流量（订阅流量）
-let drill = null; // { primary, value, secondary }
+const DIM_NAMES = { device: '设备', sub: '订阅', proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP' };
+let hours = 24;
+let picked = 'proc';        // 第三层用哪个维度
+let excludeDirect = true;
+let trail = [];             // [{dim, value}] 逐层过滤
 
 const $ = id => document.getElementById(id);
 const range = () => { const end = Date.now(); return { start: end - hours * 3600 * 1000, end }; };
+
+// 当前层展示什么维度：设备 → 订阅 → 选中的维度 → 域名(再下钻一层)
+function currentDim() {
+  if (trail.length === 0) return 'device';
+  if (trail.length === 1) return 'sub';
+  if (trail.length === 2) return picked;
+  return picked === 'host' ? 'proc' : 'host';
+}
+const canDrill = () => trail.length < 3;
+
+function filtersQS() {
+  return trail.map(t => `&f_${t.dim}=${encodeURIComponent(t.value)}`).join('');
+}
 
 function fmt(b) {
   if (b < 1024) return b + ' B';
@@ -110,14 +123,12 @@ document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
 });
 
 document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
-  dim = b.dataset.d;
-  drill = null;
+  picked = b.dataset.d;
   document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x === b));
-  refreshCrumb();
+  if (trail.length > 2) trail = trail.slice(0, 2);
+  renderCrumb();
   load();
 });
-
-$('back').onclick = () => { drill = null; refreshCrumb(); load(); };
 
 $('noproxy').onclick = () => {
   excludeDirect = !excludeDirect;
@@ -127,28 +138,38 @@ $('noproxy').onclick = () => {
 
 $('export').onclick = () => {
   const r = range();
-  let url = `/api/export?start=${r.start}&end=${r.end}&dimension=${drill ? drill.secondary : dim}`;
-  if (drill) url += `&primary=${encodeURIComponent(drill.primary)}&value=${encodeURIComponent(drill.value)}`;
+  let url = `/api/export?start=${r.start}&end=${r.end}&dimension=${currentDim()}`;
   if (excludeDirect) url += '&exclude_direct=1';
-  window.location.href = url;
+  window.location.href = url + filtersQS();
 };
 
-function refreshCrumb() {
-  const c = $('crumb');
-  if (!drill) { c.classList.remove('on'); return; }
-  c.classList.add('on');
-  $('crumb-text').innerHTML =
-    `${DIM_NAMES[drill.primary]} <code>${escapeHtml(drill.value)}</code> 的 ${DIM_NAMES[drill.secondary]}分布`;
+function renderCrumb() {
+  const dim = currentDim();
+  const parts = [`<a data-level="-1">全部设备</a>`];
+  trail.forEach((t, i) => {
+    parts.push('<span class="sep">›</span>');
+    parts.push(`${DIM_NAMES[t.dim]} <code>${escapeHtml(t.value)}</code>`);
+    parts.push(`<a data-level="${i}" title="返回到这一层">✕</a>`);
+  });
+  parts.push('<span class="sep">›</span>');
+  parts.push(`<b>${DIM_NAMES[dim]}</b>`);
+  $('crumb').innerHTML = parts.join(' ');
+
+  $('crumb').querySelectorAll('a[data-level]').forEach(a => a.onclick = () => {
+    const lv = +a.dataset.level;      // -1 = 回到设备列表
+    trail = lv < 0 ? [] : trail.slice(0, lv + 1);
+    renderCrumb();
+    load();
+  });
 }
 
 async function load() {
+  const dim = currentDim();
   const r = range();
-  const base = `start=${r.start}&end=${r.end}&limit=200${excludeDirect ? '&exclude_direct=1' : ''}`;
-  const url = drill
-    ? `/api/drill?${base}&primary=${encodeURIComponent(drill.primary)}&value=${encodeURIComponent(drill.value)}&secondary=${drill.secondary}`
-    : `/api/aggregate?${base}&dimension=${dim}`;
+  const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=200`
+    + (excludeDirect ? '&exclude_direct=1' : '') + filtersQS();
 
-  $('col-name').textContent = drill ? DIM_NAMES[drill.secondary] : DIM_NAMES[dim];
+  $('col-name').textContent = DIM_NAMES[dim];
 
   try {
     const resp = await fetch(url);
@@ -164,7 +185,7 @@ async function load() {
     const tb = $('rows');
     if (!d.items.length) { tb.innerHTML = '<tr><td colspan="6">这段时间没有数据</td></tr>'; return; }
     tb.innerHTML = d.items.map((it, i) => `
-      <tr class="row" data-label="${escapeHtml(it.label)}">
+      <tr class="row${canDrill() ? '' : ' leaf'}" data-label="${escapeHtml(it.label)}">
         <td>${i + 1}</td>
         <td>${escapeHtml(it.label)}</td>
         <td class="num">${fmt(it.upload)}</td>
@@ -174,9 +195,9 @@ async function load() {
       </tr>`).join('');
 
     tb.querySelectorAll('tr.row').forEach(tr => tr.onclick = () => {
-      if (drill) return;
-      drill = { primary: dim, value: tr.dataset.label, secondary: dim === 'host' ? 'proc' : 'host' };
-      refreshCrumb();
+      if (!canDrill()) return;
+      trail.push({ dim, value: tr.dataset.label });
+      renderCrumb();
       load();
     });
   } catch (e) {
@@ -184,6 +205,7 @@ async function load() {
   }
 }
 
+renderCrumb();
 load();
 setInterval(load, 5000);
 </script>
