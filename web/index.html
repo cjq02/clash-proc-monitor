@@ -16,90 +16,144 @@
            padding: 5px 12px; cursor: pointer; font-size: 13px; }
   button.on { background: #2d6cdf; border-color: #2d6cdf; color: #fff; }
   button:hover { border-color: #4a94ff; }
-  .stats { display: flex; gap: 18px; margin: 0 0 14px; color: #9aa3ad; font-size: 13px; }
+  .stats { display: flex; gap: 18px; margin: 0 0 14px; color: #9aa3ad; font-size: 13px; align-items: center; }
   .stats b { color: #e6e8eb; font-weight: 600; }
+  .crumb { background: #1b2531; border: 1px solid #24374d; border-radius: 6px; padding: 6px 10px;
+           margin-bottom: 12px; display: none; align-items: center; gap: 10px; font-size: 13px; }
+  .crumb.on { display: flex; }
+  .crumb code { color: #7fb2ff; }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #23272e; }
   th { color: #8b939e; font-weight: 500; font-size: 12px; position: sticky; top: 0; background: #14161a; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  tr:hover td { background: #1a1e24; }
+  tr.row:hover td { background: #1a1e24; cursor: pointer; }
+  tr.row:hover td:first-child { color: #7fb2ff; }
   .bar-cell { position: relative; }
   .bar-fill { position: absolute; left: 0; top: 4px; bottom: 4px; background: #2d6cdf33; border-radius: 3px; }
   .err { color: #ff6b6b; }
   code { background: #1d2127; padding: 1px 5px; border-radius: 4px; }
+  .spacer { margin-left: auto; }
 </style>
 </head>
 <body>
 <h1>Clash 进程流量监控</h1>
-<div class="sub">数据来自 mihomo <code>/connections</code>，按进程 / 域名 / 规则 / 节点 / IP 聚合（分钟级）</div>
+<div class="sub">数据来自 mihomo <code>/connections</code>，分钟级聚合；点任意行可下钻</div>
 
 <div class="bar">
   <span>时间范围</span>
   <button data-h="1">1 小时</button>
   <button data-h="6">6 小时</button>
   <button data-h="24" class="on">24 小时</button>
-  <button data-h="48">48 小时</button>
-  <span style="margin-left:16px">维度</span>
+  <button data-h="72">3 天</button>
+  <button data-h="168">7 天</button>
+</div>
+
+<div class="bar">
+  <span>维度</span>
   <button data-d="proc" class="on">进程</button>
   <button data-d="host">域名</button>
   <button data-d="rule">规则</button>
   <button data-d="chain">节点</button>
   <button data-d="ip">IP</button>
+  <button id="export" class="spacer">导出 CSV</button>
+</div>
+
+<div class="crumb" id="crumb">
+  <span id="crumb-text"></span>
+  <button id="back">← 返回</button>
 </div>
 
 <div class="stats">
   <span>上传 <b id="s-up">-</b></span>
   <span>下载 <b id="s-down">-</b></span>
   <span>合计 <b id="s-total">-</b></span>
-  <span id="s-updated" style="margin-left:auto"></span>
+  <span id="s-note" class="err"></span>
+  <span id="s-updated" class="spacer"></span>
 </div>
 
 <table>
   <thead><tr>
-    <th>#</th><th>名称</th><th class="num">上传</th><th class="num">下载</th><th class="num">合计</th>
+    <th>#</th><th id="col-name">名称</th><th class="num">上传</th><th class="num">下载</th><th class="num">合计</th>
     <th class="bar-cell" style="width:24%">占比</th>
   </tr></thead>
   <tbody id="rows"><tr><td colspan="6">加载中…</td></tr></tbody>
 </table>
 
 <script>
+const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP' };
 let hours = 24, dim = 'proc';
+let drill = null; // { primary, value, secondary }
+
+const $ = id => document.getElementById(id);
+const range = () => { const end = Date.now(); return { start: end - hours * 3600 * 1000, end }; };
 
 function fmt(b) {
   if (b < 1024) return b + ' B';
-  const u = ['KB','MB','GB','TB'];
+  const u = ['KB', 'MB', 'GB', 'TB'];
   let i = -1;
   do { b /= 1024; i++; } while (b >= 1024 && i < u.length - 1);
   return b.toFixed(b >= 100 ? 0 : b >= 10 ? 1 : 2) + ' ' + u[i];
 }
 
-function pick(sel, attr, val) {
-  document.querySelectorAll(sel).forEach(b => b.classList.toggle('on', b.dataset[attr] === val));
-  document.querySelectorAll(sel).forEach(b => b.onclick = () => {
-    if (attr === 'h') { hours = +b.dataset.h; pick('[data-h]', 'h', b.dataset.h); }
-    else { dim = b.dataset.d; pick('[data-d]', 'd', b.dataset.d); }
-    load();
-  });
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-pick('[data-h]', 'h', '24');
-pick('[data-d]', 'd', 'proc');
+
+document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
+  hours = +b.dataset.h;
+  document.querySelectorAll('[data-h]').forEach(x => x.classList.toggle('on', x === b));
+  load();
+});
+
+document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
+  dim = b.dataset.d;
+  drill = null;
+  document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x === b));
+  refreshCrumb();
+  load();
+});
+
+$('back').onclick = () => { drill = null; refreshCrumb(); load(); };
+
+$('export').onclick = () => {
+  const r = range();
+  let url = `/api/export?start=${r.start}&end=${r.end}&dimension=${drill ? drill.secondary : dim}`;
+  if (drill) url += `&primary=${encodeURIComponent(drill.primary)}&value=${encodeURIComponent(drill.value)}`;
+  window.location.href = url;
+};
+
+function refreshCrumb() {
+  const c = $('crumb');
+  if (!drill) { c.classList.remove('on'); return; }
+  c.classList.add('on');
+  $('crumb-text').innerHTML =
+    `${DIM_NAMES[drill.primary]} <code>${escapeHtml(drill.value)}</code> 的 ${DIM_NAMES[drill.secondary]}分布`;
+}
 
 async function load() {
-  const end = Date.now();
-  const start = end - hours * 3600 * 1000;
+  const r = range();
+  const base = `start=${r.start}&end=${r.end}&limit=200`;
+  const url = drill
+    ? `/api/drill?${base}&primary=${encodeURIComponent(drill.primary)}&value=${encodeURIComponent(drill.value)}&secondary=${drill.secondary}`
+    : `/api/aggregate?${base}&dimension=${dim}`;
+
+  $('col-name').textContent = drill ? DIM_NAMES[drill.secondary] : DIM_NAMES[dim];
+
   try {
-    const r = await fetch(`/api/aggregate?start=${start}&end=${end}&dimension=${dim}`);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const d = await resp.json();
     const max = Math.max(1, ...d.items.map(i => i.total));
-    document.getElementById('s-up').textContent = fmt(d.upload);
-    document.getElementById('s-down').textContent = fmt(d.download);
-    document.getElementById('s-total').textContent = fmt(d.total);
-    document.getElementById('s-updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
-    const tb = document.getElementById('rows');
+    $('s-up').textContent = fmt(d.upload);
+    $('s-down').textContent = fmt(d.download);
+    $('s-total').textContent = fmt(d.total);
+    $('s-note').textContent = d.truncated ? '数据量过大，已截断' : '';
+    $('s-updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
+
+    const tb = $('rows');
     if (!d.items.length) { tb.innerHTML = '<tr><td colspan="6">这段时间没有数据</td></tr>'; return; }
-    tb.innerHTML = d.items.slice(0, 200).map((it, i) => `
-      <tr>
+    tb.innerHTML = d.items.map((it, i) => `
+      <tr class="row" data-label="${escapeHtml(it.label)}">
         <td>${i + 1}</td>
         <td>${escapeHtml(it.label)}</td>
         <td class="num">${fmt(it.upload)}</td>
@@ -107,13 +161,16 @@ async function load() {
         <td class="num">${fmt(it.total)}</td>
         <td class="bar-cell"><div class="bar-fill" style="width:${(it.total / max * 100).toFixed(1)}%"></div></td>
       </tr>`).join('');
-  } catch (e) {
-    document.getElementById('rows').innerHTML = `<tr><td colspan="6" class="err">请求失败：${e.message}</td></tr>`;
-  }
-}
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    tb.querySelectorAll('tr.row').forEach(tr => tr.onclick = () => {
+      if (drill) return;
+      drill = { primary: dim, value: tr.dataset.label, secondary: dim === 'host' ? 'proc' : 'host' };
+      refreshCrumb();
+      load();
+    });
+  } catch (e) {
+    $('rows').innerHTML = `<tr><td colspan="6" class="err">请求失败：${e.message}</td></tr>`;
+  }
 }
 
 load();

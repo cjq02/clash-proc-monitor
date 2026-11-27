@@ -15,10 +15,12 @@ Telegram.exe    6.3 KB      35.9 KB     42.2 KB
 
 - **进程维度**：直接显示 `opencode.exe` / `msedge.exe` 这类进程名，而不是一串域名
 - **多维度切换**：进程 / 域名 / 规则 / 节点 / IP
+- **点击下钻**：点某个进程，直接看它访问了哪些域名；点域名又能看是哪些进程在用
+- **CSV 导出**：当前视图一键导出（带 BOM，Excel 直接打开）
 - **零依赖**：只用 Go 标准库，`go build` 出单个 exe（约 9 MB），不需要 CGO、不需要数据库
 - **内嵌 Web UI**：单页，起服务后浏览器直接看
 - **增量聚合**：按连接 id 记录上次计数，只累加增量，连接关闭后不会重复计算
-- **分钟级落盘**：JSONL 按天存，内存保留最近 48 小时
+- **分钟级落盘**：JSONL 按天存；查询时内存 + 历史文件合并，最多可回溯到磁盘上所有日期
 
 ## 前置条件
 
@@ -74,12 +76,24 @@ $env:MIHOMO_SECRET = "你的secret"
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/health` | 存活检查 |
-| `GET /api/aggregate?start=&end=&dimension=&limit=` | 聚合结果 |
+| `GET /api/health` | 存活检查（含内存窗口起点 `memory_cutoff`） |
+| `GET /api/aggregate?start=&end=&dimension=&limit=` | 按维度聚合 |
+| `GET /api/drill?start=&end=&primary=&value=&secondary=&limit=` | 下钻：先按 primary=value 过滤，再按 secondary 聚合 |
+| `GET /api/export?start=&end=&dimension=&primary=&value=` | 导出 CSV |
 
 - `start` / `end`：Unix 时间戳，秒或毫秒都支持（毫秒会自动折算）
-- `dimension`：`proc` / `host` / `rule` / `chain` / `ip`
-- 返回：`{upload, download, total, items:[{label, upload, download, total, minutes}]}`
+- `dimension` / `primary` / `secondary`：`proc` / `host` / `rule` / `chain` / `ip`
+- 返回：`{upload, download, total, truncated, items:[{label, upload, download, total, minutes}]}`
+
+例子：
+
+```bash
+# 进程维度，最近 1 小时
+curl "http://127.0.0.1:18081/api/aggregate?start=$(( $(date +%s) - 3600 ))&end=$(date +%s)&dimension=proc"
+
+# opencode.exe 访问了哪些域名
+curl "http://127.0.0.1:18081/api/drill?start=...&end=...&primary=proc&value=opencode.exe&secondary=host"
+```
 
 ## 数据文件
 
@@ -93,7 +107,14 @@ data/2026-11-27.jsonl
 {"t":1795767060,"proc":"msedge.exe","host":"api.binance.com","rule":"match","chain":"节点","ip":"1.2.3.4","up":1024,"down":20480}
 ```
 
-注意：**查询只走内存**，所以能查的范围是 `-retain`（默认 48 小时）。JSONL 仅用于留档，重启后不会自动回填内存。
+查询时会自动合并两段数据：
+
+- 最近 `-retain`（默认 48 小时）：来自内存
+- 更早的部分：按日期读取 `data/*.jsonl`
+
+所以只要文件还在，历史就能查（受 `limit` 保护，超过 200 万行会标记 `truncated`）。
+
+> 注意：内存里的桶每 `-flush` 也会追加进 JSONL，但查询按「内存窗口」切开，不会重复计数。
 
 ## 实现要点
 
@@ -103,10 +124,34 @@ data/2026-11-27.jsonl
 4. 每 `-flush` 把当前所有桶追加写入 `data/YYYY-MM-DD.jsonl`，并清理超过 `-retain` 的桶
 5. `process` 为空时归到 `unknown`（常见于内核 UDP、系统服务发起的连接）
 
+## 开机自启（Windows）
+
+`scripts/run-monitor.vbs` 是一个无窗口启动器：读环境变量（没有则弹框输入），然后拉起 exe。
+
+```vbscript
+' 需要固定 secret 时，把这一行取消注释并填上
+' env("MIHOMO_SECRET") = "your-secret"
+```
+
+把这个文件（或副本）放进启动目录：
+
+```
+%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\
+```
+
+## 发布 / CI
+
+- `.github/workflows/ci.yml`：push / PR 时跑 `go vet` + `go build`
+- `.github/workflows/release.yml`：打 `v*` 标签时交叉编译 Windows / Linux (amd64, arm64) / macOS (arm64)，自动发布 Release
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
 ## 已知限制
 
 - 进程名依赖 mihomo 的 `find-process-mode`，关闭时全是 `unknown`
-- 查询范围受内存窗口限制（默认 48 小时）
+- 早期历史靠 JSONL 回读，数据量大时查询会变慢（有 200 万行上限保护）
 - 每轮轮询之间的字节会漏计（连接在两次轮询之间关闭时），长连接基本无损耗
 - 只统计**走代理**的连接，DIRECT 的流量不在 mihomo 的 `/connections` 里
 
