@@ -1,10 +1,13 @@
 // clash-proc-monitor polls the mihomo (Clash) /connections API, aggregates the
-// traffic deltas per minute by process / host / rule / chain / IP, keeps the
-// recent window in memory, persists minute buckets as JSONL, and serves a small
-// built-in web dashboard.
+// traffic deltas per minute by device / subscription / process / host / rule /
+// chain / IP, and serves a small built-in web dashboard.
+//
+// Storage is either local JSONL files (default) or a MySQL database, which lets
+// several machines report into one place.
 package main
 
 import (
+	"database/sql"
 	"embed"
 	"encoding/csv"
 	"encoding/json"
@@ -20,20 +23,22 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "github.com/go-sql-driver/mysql"
 )
 
 //go:embed web/index.html
 var webFS embed.FS
 
 type metadata struct {
-	Host          string   `json:"host"`
-	DestinationIP string   `json:"destinationIP"`
-	Process       string   `json:"process"`
-	ProcessPath   string   `json:"processPath"`
-	Rule          string   `json:"rule"`
-	RulePayload   string   `json:"rulePayload"`
-	Network       string   `json:"network"`
-	Type          string   `json:"type"`
+	Host          string `json:"host"`
+	DestinationIP string `json:"destinationIP"`
+	Process       string `json:"process"`
+	ProcessPath   string `json:"processPath"`
+	Rule          string `json:"rule"`
+	RulePayload   string `json:"rulePayload"`
+	Network       string `json:"network"`
+	Type          string `json:"type"`
 }
 
 type conn struct {
@@ -41,9 +46,8 @@ type conn struct {
 	Upload   int64    `json:"upload"`
 	Download int64    `json:"download"`
 	// Chains is the outbound chain: ["DIRECT"] for direct connections,
-	// ["<节点名>", "<策略组>"] when it goes through the proxy.
+	// ["<node>", "<group>"] when it goes through the proxy.
 	Chains   []string `json:"chains"`
-	Rule     string   `json:"rule"`
 	Metadata metadata `json:"metadata"`
 }
 
@@ -53,6 +57,8 @@ type connResp struct {
 
 type key struct {
 	Minute int64
+	Device string
+	Sub    string
 	Proc   string
 	Host   string
 	Rule   string
@@ -68,6 +74,8 @@ type stat struct {
 // row is one minute-level bucket, also the JSONL record shape.
 type row struct {
 	Minute int64  `json:"t"`
+	Device string `json:"device"`
+	Sub    string `json:"sub"`
 	Proc   string `json:"proc"`
 	Host   string `json:"host"`
 	Rule   string `json:"rule"`
@@ -86,6 +94,7 @@ type aggregator struct {
 	mu      sync.Mutex
 	buckets map[key]*stat
 	seen    map[string]*seenConn
+	dirty   map[key]struct{}
 	retain  time.Duration
 }
 
@@ -93,17 +102,17 @@ func newAggregator(retain time.Duration) *aggregator {
 	return &aggregator{
 		buckets: make(map[key]*stat),
 		seen:    make(map[string]*seenConn),
+		dirty:   make(map[key]struct{}),
 		retain:  retain,
 	}
 }
 
-// cutoff returns the oldest minute still held in memory.
 func (a *aggregator) cutoff() int64 {
 	return time.Now().Add(-a.retain).Unix() / 60 * 60
 }
 
 // ingest folds one /connections response into minute buckets.
-func (a *aggregator) ingest(cs []conn) {
+func (a *aggregator) ingest(cs []conn, device, sub string) {
 	now := time.Now().Unix() / 60 * 60
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -133,13 +142,14 @@ func (a *aggregator) ingest(cs []conn) {
 		if proc == "" {
 			proc = "unknown"
 		}
-		// chains[0] is the real outbound: "DIRECT" or a node name.
 		chain := ""
 		if len(c.Chains) > 0 {
 			chain = c.Chains[0]
 		}
 		k := key{
 			Minute: now,
+			Device: device,
+			Sub:    sub,
 			Proc:   proc,
 			Host:   c.Metadata.Host,
 			Rule:   c.Metadata.Rule,
@@ -153,6 +163,7 @@ func (a *aggregator) ingest(cs []conn) {
 		}
 		s.Up += dUp
 		s.Down += dDown
+		a.dirty[k] = struct{}{}
 	}
 
 	for id := range a.seen {
@@ -162,7 +173,28 @@ func (a *aggregator) ingest(cs []conn) {
 	}
 }
 
-// rowsInRange returns memory buckets inside [from,to] (unix seconds, minute aligned).
+// takeDirty returns the buckets changed since the last flush and clears the flags.
+func (a *aggregator) takeDirty() []row {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]row, 0, len(a.dirty))
+	for k := range a.dirty {
+		v := a.buckets[k]
+		if v == nil {
+			continue
+		}
+		out = append(out, row{
+			Minute: k.Minute, Device: k.Device, Sub: k.Sub, Proc: k.Proc,
+			Host: k.Host, Rule: k.Rule, Chain: k.Chain, IP: k.IP,
+			Up: v.Up, Down: v.Down,
+		})
+	}
+	for k := range a.dirty {
+		delete(a.dirty, k)
+	}
+	return out
+}
+
 func (a *aggregator) rowsInRange(from, to int64) []row {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -172,8 +204,8 @@ func (a *aggregator) rowsInRange(from, to int64) []row {
 			continue
 		}
 		out = append(out, row{
-			Minute: k.Minute, Proc: k.Proc, Host: k.Host,
-			Rule: k.Rule, Chain: k.Chain, IP: k.IP,
+			Minute: k.Minute, Device: k.Device, Sub: k.Sub, Proc: k.Proc,
+			Host: k.Host, Rule: k.Rule, Chain: k.Chain, IP: k.IP,
 			Up: v.Up, Down: v.Down,
 		})
 	}
@@ -187,18 +219,19 @@ func (a *aggregator) prune() {
 	for k := range a.buckets {
 		if k.Minute < limit {
 			delete(a.buckets, k)
+			delete(a.dirty, k)
 		}
 	}
 }
 
-// ---- persistence ----
+// ---- JSONL store ----
 
-type store struct {
+type jsonlStore struct {
 	dir string
 	mu  sync.Mutex
 }
 
-func (s *store) appendRows(rows []row) error {
+func (s *jsonlStore) write(rows []row) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -229,21 +262,19 @@ func (s *store) appendRows(rows []row) error {
 	return nil
 }
 
-// rowsInRange reads historical rows from JSONL files covering [from,to].
-func (s *store) rowsInRange(from, to int64, limit int) ([]row, bool) {
+// read returns historical rows in [from,to]. Later duplicates win, so repeated
+// flushes of the same bucket do not double count.
+func (s *jsonlStore) read(from, to int64, limit int) ([]row, bool) {
 	if to < from {
 		return nil, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var out []row
+	seen := make(map[key]row)
 	truncated := false
 	day := time.Unix(from, 0).Truncate(24 * time.Hour)
-	for {
-		if day.Unix() > to {
-			break
-		}
+	for day.Unix() <= to && !truncated {
 		path := filepath.Join(s.dir, day.Format("2006-01-02")+".jsonl")
 		if f, err := os.Open(path); err == nil {
 			dec := json.NewDecoder(f)
@@ -255,23 +286,140 @@ func (s *store) rowsInRange(from, to int64, limit int) ([]row, bool) {
 				if r.Minute < from || r.Minute > to {
 					continue
 				}
-				out = append(out, r)
-				if limit > 0 && len(out) >= limit {
+				seen[key{Minute: r.Minute, Device: r.Device, Sub: r.Sub, Proc: r.Proc,
+					Host: r.Host, Rule: r.Rule, Chain: r.Chain, IP: r.IP}] = r
+				if limit > 0 && len(seen) >= limit {
 					truncated = true
 					break
 				}
 			}
 			f.Close()
 		}
-		if truncated {
-			break
-		}
 		day = day.Add(24 * time.Hour)
+	}
+	out := make([]row, 0, len(seen))
+	for _, r := range seen {
+		out = append(out, r)
 	}
 	return out, truncated
 }
 
-// ---- aggregation over rows ----
+// ---- MySQL store ----
+
+type mysqlStore struct {
+	db *sql.DB
+}
+
+func openMySQL(dsn string) (*mysqlStore, error) {
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &mysqlStore{db: db}, nil
+}
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+func (m *mysqlStore) write(rows []row) error {
+	const chunk = 200
+	for i := 0; i < len(rows); i += chunk {
+		end := i + chunk
+		if end > len(rows) {
+			end = len(rows)
+		}
+		var sb strings.Builder
+		sb.WriteString("INSERT INTO traffic_minute (ts,device,sub,proc,host,rule,chain,ip,up,down) VALUES ")
+		args := make([]any, 0, (end-i)*10)
+		for j := i; j < end; j++ {
+			if j > i {
+				sb.WriteString(",")
+			}
+			sb.WriteString("(?,?,?,?,?,?,?,?,?,?)")
+			r := rows[j]
+			args = append(args,
+				r.Minute, cut(r.Device, 64), cut(r.Sub, 128), cut(r.Proc, 128),
+				cut(r.Host, 255), cut(r.Rule, 128), cut(r.Chain, 128), cut(r.IP, 64),
+				r.Up, r.Down)
+		}
+		sb.WriteString(" ON DUPLICATE KEY UPDATE up=VALUES(up), down=VALUES(down)")
+		if _, err := m.db.Exec(sb.String(), args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var columnOf = map[string]string{
+	"proc": "proc", "host": "host", "rule": "rule",
+	"chain": "chain", "ip": "ip", "sub": "sub", "device": "device",
+}
+
+func (m *mysqlStore) query(dim, filterDim, filterVal string, excludeDirect bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
+	col, ok := columnOf[dim]
+	if !ok {
+		col = "host"
+	}
+	where := []string{"ts >= ?", "ts <= ?"}
+	args := []any{from, to}
+	if excludeDirect {
+		where = append(where, "chain <> 'DIRECT'")
+	}
+	if filterDim != "" && filterVal != "" {
+		if fc, ok := columnOf[filterDim]; ok {
+			where = append(where, fc+" = ?")
+			args = append(args, filterVal)
+		}
+	}
+	cond := strings.Join(where, " AND ")
+
+	var up, down sql.NullInt64
+	row := m.db.QueryRow("SELECT COALESCE(SUM(up),0), COALESCE(SUM(down),0) FROM traffic_minute WHERE "+cond, args...)
+	if err := row.Scan(&up, &down); err != nil {
+		return nil, 0, 0, false, err
+	}
+
+	if limit <= 0 {
+		limit = 200
+	}
+	q := fmt.Sprintf(`SELECT %s AS label, SUM(up) AS u, SUM(down) AS d, COUNT(DISTINCT ts) AS m
+		FROM traffic_minute WHERE %s GROUP BY label ORDER BY (SUM(up)+SUM(down)) DESC LIMIT %d`, col, cond, limit)
+	rows, err := m.db.Query(q, args...)
+	if err != nil {
+		return nil, 0, 0, false, err
+	}
+	defer rows.Close()
+
+	items := make([]aggItem, 0, limit)
+	for rows.Next() {
+		var label sql.NullString
+		var u, d, m sql.NullInt64
+		if err := rows.Scan(&label, &u, &d, &m); err != nil {
+			return nil, 0, 0, false, err
+		}
+		l := label.String
+		if l == "" {
+			l = "(empty)"
+		}
+		items = append(items, aggItem{
+			Label: l, Upload: u.Int64, Download: d.Int64,
+			Total: u.Int64 + d.Int64, Minutes: int(m.Int64),
+		})
+	}
+	return items, up.Int64, down.Int64, false, rows.Err()
+}
+
+// ---- aggregation over rows (JSONL / memory path) ----
 
 type aggItem struct {
 	Label    string `json:"label"`
@@ -294,6 +442,10 @@ func labelOf(r row, dim string) string {
 		v = r.Chain
 	case "ip":
 		v = r.IP
+	case "sub":
+		v = r.Sub
+	case "device":
+		v = r.Device
 	default:
 		v = r.Host
 	}
@@ -303,7 +455,6 @@ func labelOf(r row, dim string) string {
 	return v
 }
 
-// aggregate groups rows by dim, optionally keeping only rows whose filterDim equals filterVal.
 func aggregate(rows []row, dim, filterDim, filterVal string) []aggItem {
 	acc := make(map[string]*aggItem)
 	minutes := make(map[string]map[int64]struct{})
@@ -332,8 +483,6 @@ func aggregate(rows []row, dim, filterDim, filterVal string) []aggItem {
 	return out
 }
 
-// dropDirect removes connections whose outbound chain is DIRECT, i.e. traffic
-// that never touched the subscription.
 func dropDirect(rows []row) []row {
 	out := make([]row, 0, len(rows))
 	for _, r := range rows {
@@ -345,14 +494,6 @@ func dropDirect(rows []row) []row {
 	return out
 }
 
-func isTrue(s string) bool {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
-
 func sumRows(rows []row) (up, down int64) {
 	for _, r := range rows {
 		up += r.Up
@@ -361,7 +502,60 @@ func sumRows(rows []row) (up, down int64) {
 	return
 }
 
-// ---- HTTP client ----
+// ---- subscription name resolver ----
+
+type subResolver struct {
+	path string
+	mu   sync.Mutex
+	name string
+	at   time.Time
+}
+
+// get returns the active Clash Verge profile name, re-reading at most every 30s.
+func (s *subResolver) get() string {
+	if s.path == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Since(s.at) < 30*time.Second {
+		return s.name
+	}
+	s.at = time.Now()
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return s.name
+	}
+	cur := ""
+	names := map[string]string{}
+	uid := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "current:") {
+			cur = strings.TrimSpace(strings.TrimPrefix(t, "current:"))
+			continue
+		}
+		if strings.HasPrefix(t, "- uid:") {
+			uid = strings.TrimSpace(strings.TrimPrefix(t, "- uid:"))
+			continue
+		}
+		if uid != "" && strings.HasPrefix(t, "name:") {
+			n := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
+			if n != "" && n != "null" {
+				names[uid] = n
+			}
+			uid = ""
+		}
+	}
+	if n, ok := names[cur]; ok {
+		s.name = n
+	} else if cur != "" {
+		s.name = cur
+	}
+	return s.name
+}
+
+// ---- mihomo client ----
 
 type mihomo struct {
 	base   string
@@ -402,12 +596,39 @@ func main() {
 	interval := flag.Duration("interval", 3*time.Second, "poll interval")
 	flush := flag.Duration("flush", time.Minute, "flush interval")
 	retain := flag.Duration("retain", 48*time.Hour, "in-memory retention")
-	dir := flag.String("data", "data", "data directory")
+	dir := flag.String("data", "data", "JSONL data directory (used when -mysql-dsn is empty)")
+	device := flag.String("device", "", "device name reported to the dashboard (default: hostname)")
+	subFile := flag.String("sub-file", "", "path to Clash Verge profiles.yaml to detect the active subscription")
+	dsn := flag.String("mysql-dsn", "", "MySQL DSN, e.g. user:pass@tcp(host:3306)/clash_traffic?parseTime=true")
 	flag.Parse()
 
+	devName := *device
+	if devName == "" {
+		host, _ := os.Hostname()
+		devName = host
+	}
+	if devName == "" {
+		devName = "unknown"
+	}
+	subs := &subResolver{path: *subFile}
+
 	agg := newAggregator(*retain)
-	st := &store{dir: *dir}
 	mi := &mihomo{base: strings.TrimRight(*api, "/"), secret: *secret, hc: &http.Client{Timeout: 8 * time.Second}}
+
+	var my *mysqlStore
+	if *dsn != "" {
+		m, err := openMySQL(*dsn)
+		if err != nil {
+			log.Fatalf("mysql: %v", err)
+		}
+		my = m
+		if *flush == time.Minute {
+			*flush = 15 * time.Second
+		}
+		log.Printf("storage: mysql")
+	} else {
+		log.Printf("storage: jsonl (%s)", *dir)
+	}
 
 	go func() {
 		errCount := 0
@@ -423,45 +644,73 @@ func main() {
 					log.Printf("poll recovered after %d errors", errCount)
 					errCount = 0
 				}
-				agg.ingest(cs)
+				agg.ingest(cs, devName, subs.get())
 			}
 			time.Sleep(*interval)
 		}
 	}()
 
+	js := &jsonlStore{dir: *dir}
 	go func() {
 		for {
 			time.Sleep(*flush)
-			rows := agg.rowsInRange(agg.cutoff(), time.Now().Unix())
-			if err := st.appendRows(rows); err != nil {
+			rows := agg.takeDirty()
+			var err error
+			if my != nil {
+				err = my.write(rows)
+			} else {
+				err = js.write(rows)
+			}
+			if err != nil {
 				log.Printf("flush error: %v", err)
 			}
 			agg.prune()
 		}
 	}()
 
-	// collect merges memory (recent) with JSONL (older than the memory window).
-	collect := func(from, to int64) ([]row, bool) {
-		cut := agg.cutoff()
+	// queryFn answers one aggregation request.
+	type result struct {
+		items     []aggItem
+		up, down  int64
+		truncated bool
+	}
+	queryFn := func(dim, filterDim, filterVal string, exclude bool, from, to int64, limit int) result {
+		if my != nil {
+			items, up, down, trunc, err := my.query(dim, filterDim, filterVal, exclude, from, to, limit)
+			if err != nil {
+				log.Printf("query error: %v", err)
+				return result{}
+			}
+			return result{items, up, down, trunc}
+		}
+		cut2 := agg.cutoff()
 		var rows []row
 		truncated := false
-		if from < cut {
-			histTo := cut - 1
+		if from < cut2 {
+			histTo := cut2 - 1
 			if to < histTo {
 				histTo = to
 			}
-			h, tr := st.rowsInRange(from, histTo, 2_000_000)
+			h, tr := js.read(from, histTo, 2_000_000)
 			rows = append(rows, h...)
 			truncated = truncated || tr
 		}
 		memFrom := from
-		if memFrom < cut {
-			memFrom = cut
+		if memFrom < cut2 {
+			memFrom = cut2
 		}
 		if to >= memFrom {
 			rows = append(rows, agg.rowsInRange(memFrom, to)...)
 		}
-		return rows, truncated
+		if exclude {
+			rows = dropDirect(rows)
+		}
+		items := aggregate(rows, dim, filterDim, filterVal)
+		if limit > 0 && len(items) > limit {
+			items = items[:limit]
+		}
+		up, down := sumRows(rows)
+		return result{items, up, down, truncated}
 	}
 
 	index, _ := webFS.ReadFile("web/index.html")
@@ -476,93 +725,72 @@ func main() {
 		w.Write(index)
 	})
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		storage := "jsonl"
+		if my != nil {
+			storage = "mysql"
+		}
 		writeJSON(w, map[string]any{
-			"ok": true, "mihomo": mi.base, "time": time.Now().Format(time.RFC3339),
+			"ok": true, "device": devName, "sub": subs.get(), "storage": storage,
+			"mihomo": mi.base, "time": time.Now().Format(time.RFC3339),
 			"memory_cutoff": agg.cutoff(),
 		})
 	})
 
-	// /api/aggregate?start&end&dimension&limit
 	mux.HandleFunc("/api/aggregate", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		from, to := parseRange(q)
 		dim := dimOrDefault(q.Get("dimension"))
-		rows, truncated := collect(from, to)
 		exclude := isTrue(q.Get("exclude_direct"))
-		if exclude {
-			rows = dropDirect(rows)
-		}
-		items := aggregate(rows, dim, "", "")
-		items = applyLimit(items, q.Get("limit"))
-		up, down := sumRows(rows)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		res := queryFn(dim, "", "", exclude, from, to, limit)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude,
-			"upload": up, "download": down, "total": up + down,
-			"truncated": truncated, "items": items,
+			"upload": res.up, "download": res.down, "total": res.up + res.down,
+			"truncated": res.truncated, "items": res.items,
 		})
 	})
 
-	// /api/drill?start&end&primary&value&secondary&limit
 	mux.HandleFunc("/api/drill", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		from, to := parseRange(q)
-		primary := q.Get("primary")
+		primary := dimOrDefault(q.Get("primary"))
 		value := q.Get("value")
 		secondary := dimOrDefault(q.Get("secondary"))
-		if primary == "" || value == "" {
-			http.Error(w, `{"error":"primary and value are required"}`, http.StatusBadRequest)
-			return
-		}
-		rows, truncated := collect(from, to)
 		exclude := isTrue(q.Get("exclude_direct"))
-		filtered := make([]row, 0, len(rows))
-		for _, x := range rows {
-			if exclude && strings.EqualFold(x.Chain, "DIRECT") {
-				continue
-			}
-			if labelOf(x, primary) == value {
-				filtered = append(filtered, x)
-			}
-		}
-		items := aggregate(filtered, secondary, "", "")
-		items = applyLimit(items, q.Get("limit"))
-		up, down := sumRows(filtered)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		res := queryFn(secondary, primary, value, exclude, from, to, limit)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "primary": primary, "value": value,
 			"secondary": secondary, "exclude_direct": exclude,
-			"upload": up, "download": down, "total": up + down,
-			"truncated": truncated, "items": items,
+			"upload": res.up, "download": res.down, "total": res.up + res.down,
+			"truncated": res.truncated, "items": res.items,
 		})
 	})
 
-	// /api/export?start&end&dimension&primary&value  -> CSV
 	mux.HandleFunc("/api/export", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		from, to := parseRange(q)
 		dim := dimOrDefault(q.Get("dimension"))
 		primary := q.Get("primary")
 		value := q.Get("value")
-		rows, _ := collect(from, to)
-		if isTrue(q.Get("exclude_direct")) {
-			rows = dropDirect(rows)
-		}
-		items := aggregate(rows, dim, primary, value)
+		exclude := isTrue(q.Get("exclude_direct"))
+		res := queryFn(dim, primary, value, exclude, from, to, 0)
 
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="traffic-%s-%s.csv"`,
 			dim, time.Now().Format("20060102-1504")))
-		w.Write([]byte{0xEF, 0xBB, 0xBF}) // BOM so Excel reads UTF-8
+		w.Write([]byte{0xEF, 0xBB, 0xBF})
 		cw := csv.NewWriter(w)
 		cw.Write([]string{"label", "upload_bytes", "download_bytes", "total_bytes", "minutes"})
-		for _, it := range items {
+		for _, it := range res.items {
 			cw.Write([]string{it.Label, strconv.FormatInt(it.Upload, 10), strconv.FormatInt(it.Download, 10),
 				strconv.FormatInt(it.Total, 10), strconv.Itoa(it.Minutes)})
 		}
 		cw.Flush()
 	})
 
-	log.Printf("clash-proc-monitor listening on http://%s/ (mihomo=%s, poll=%s, retain=%s)",
-		*listen, mi.base, *interval, *retain)
+	log.Printf("clash-proc-monitor listening on http://%s/ (mihomo=%s, device=%s, poll=%s, flush=%s)",
+		*listen, mi.base, devName, *interval, *flush)
 	if err := http.ListenAndServe(*listen, mux); err != nil {
 		log.Fatal(err)
 	}
@@ -585,19 +813,18 @@ func parseRange(q map[string][]string) (from, to int64) {
 }
 
 func dimOrDefault(d string) string {
-	switch d {
-	case "proc", "host", "rule", "chain", "ip":
+	if _, ok := columnOf[d]; ok {
 		return d
 	}
 	return "host"
 }
 
-func applyLimit(items []aggItem, s string) []aggItem {
-	n, err := strconv.Atoi(s)
-	if err != nil || n <= 0 || len(items) <= n {
-		return items
+func isTrue(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true
 	}
-	return items[:n]
+	return false
 }
 
 func parseTS(s string, def int64) int64 {

@@ -14,7 +14,8 @@ Telegram.exe    6.3 KB      35.9 KB     42.2 KB
 ## 特性
 
 - **进程维度**：直接显示 `opencode.exe` / `msedge.exe` 这类进程名，而不是一串域名
-- **多维度切换**：进程 / 域名 / 规则 / 节点 / IP
+- **多维度切换**：进程 / 域名 / 规则 / 节点 / **订阅** / **设备** / IP
+- **多设备汇总**：每台机器一个 agent，数据写进同一个 MySQL，面板可以按「设备」「订阅」分组看
 - **点击下钻**：点某个进程，直接看它访问了哪些域名；点域名又能看是哪些进程在用
 - **默认只看订阅流量**：面板默认过滤掉 `DIRECT` 直连（mihomo 每条连接都带出口链），一键可切回「含直连」
 - **CSV 导出**：当前视图一键导出（带 BOM，Excel 直接打开）
@@ -70,8 +71,11 @@ $env:MIHOMO_SECRET = "你的secret"
 | `-secret` | `$MIHOMO_SECRET` | Bearer Token |
 | `-interval` | `3s` | 轮询间隔 |
 | `-flush` | `1m` | 落盘间隔 |
-| `-retain` | `48h` | 内存保留时长（查询范围上限） |
-| `-data` | `data` | JSONL 数据目录 |
+| `-retain` | `48h` | 内存保留时长（JSONL 模式下查询范围上限） |
+| `-data` | `data` | JSONL 数据目录（不配 MySQL 时使用） |
+| `-device` | 主机名 | 上报的设备名，用于多设备区分 |
+| `-sub-file` | 空 | Clash Verge 的 `profiles.yaml` 路径，用来自动识别当前订阅 |
+| `-mysql-dsn` | 空 | MySQL DSN，填了就改用 MySQL 存储（见下） |
 
 ## HTTP API
 
@@ -97,7 +101,45 @@ curl "http://127.0.0.1:18081/api/aggregate?start=$(( $(date +%s) - 3600 ))&end=$
 curl "http://127.0.0.1:18081/api/drill?start=...&end=...&primary=proc&value=opencode.exe&secondary=host"
 ```
 
-## 数据文件
+## 多设备 / 云存储（MySQL）
+
+多台电脑（后续还有手机）要汇总到一处时，用 MySQL 代替本地 JSONL。
+
+**第一步：建库建表**
+
+```bash
+mysql -uroot -p < schema.sql
+```
+
+`schema.sql` 会创建 `clash_traffic` 库、`clash` 用户和 `traffic_minute` 表（按 `device`、`sub`、`proc` 分维度，主键是这些字段的 SHA1，便于 `ON DUPLICATE KEY UPDATE` 幂等写入）。
+
+**第二步：每台机器用 DSN 启动**
+
+```powershell
+.\clash-proc-monitor.exe `
+  -device LAPTOP-CJQ `
+  -sub-file "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml" `
+  -mysql-dsn "clash:<password>@tcp(<host>:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
+```
+
+配了 DSN 之后：
+
+- 落盘间隔默认从 60s 缩到 **15s**（写库是 upsert，重写不会重复计数）
+- 查询**直接走 MySQL**，所以任意设备打开面板看到的都是全量数据
+- 面板上的「设备」「订阅」维度就是靠这两列区分的
+
+**字段说明**
+
+| 字段 | 含义 |
+|---|---|
+| `device` | agent 所在机器（`-device`，默认主机名） |
+| `sub` | 抓取时 Clash Verge 正在启用的订阅（`-sub-file` 解析 `current`） |
+| `proc` | 发起连接的进程 |
+| `chain` | `DIRECT` 或出口节点名 |
+
+> ⚠️ `sub` 是**采集时刻**的标签：如果你在一个分钟桶内切换了订阅，那个桶会按当时的值落库，不会追溯改写。
+
+## 数据文件（本地模式）
 
 ```
 data/2026-11-27.jsonl
@@ -153,7 +195,9 @@ git tag v0.1.0 && git push origin v0.1.0
 ## 已知限制
 
 - 进程名依赖 mihomo 的 `find-process-mode`，关闭时全是 `unknown`
-- 早期历史靠 JSONL 回读，数据量大时查询会变慢（有 200 万行上限保护）
+- JSONL 模式的早期历史靠文件回读，数据量大时查询会变慢（有 200 万行上限保护）；MySQL 模式没有这个问题
+- 引入 MySQL 后不再是「零依赖」，多了一个 `go-sql-driver/mysql`（纯 Go，仍然不需要 CGO）
+- MySQL 若监听公网 3306，请务必用强密码 + 云安全组限制来源 IP；条件允许建议走 SSH 隧道或开启 TLS
 - 每轮轮询之间的字节会漏计（连接在两次轮询之间关闭时），长连接基本无损耗
 - 只统计**走代理**的连接，DIRECT 的流量不在 mihomo 的 `/connections` 里
 
