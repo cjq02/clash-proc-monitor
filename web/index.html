@@ -94,6 +94,10 @@
   .dd-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dd-item .val { color: var(--dim); font-variant-numeric: tabular-nums; }
   .dd-item .tick { width: 10px; color: #7fb2ff; flex: none; }
+  .dd-item .tag {
+    margin-left: 6px; padding: 0 4px; border: 1px solid #33404f; border-radius: 4px;
+    color: var(--accent); font-size: 10.5px; line-height: 15px; flex: none;
+  }
   .dd-item.on { color: var(--text); }
   .dd-sep { height: 1px; background: var(--line-soft); margin: 5px 4px; }
   .dd-empty { padding: 12px 8px; color: var(--dim); font-size: 12px; text-align: center; }
@@ -274,6 +278,8 @@ const DAY_MS = 86400000;
 let hours = 24;
 let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天
 let selDevice = '';         // 设备单选，空 = 全部
+let curDevice = '';         // 本机设备名（/api/health 报的 device），菜单里标「本机」
+let curSub = '';            // 当前订阅（/api/health 报的 sub），菜单里标「当前」
 let selSub = '';            // 订阅单选，空 = 全部
 let devPinned = false;      // URL 里明确指定过设备（含“全部”），不再套默认值
 let subPinned = false;
@@ -429,14 +435,17 @@ async function toggleDevMenu() {
   menu.hidden = false;
   $('devbtn').setAttribute('aria-expanded', 'true');
   menu.innerHTML = '<div class="dd-empty">加载中…</div>';
+  await loadHealth();                                  // 标签要跟当前实况
   let items = [];
   try { items = await loadOptions('device'); } catch (e) { menu.innerHTML = `<div class="dd-empty">${escapeHtml(e.message)}</div>`; return; }
   const known = items.map(i => i.label);
-  if (selDevice && !known.includes(selDevice)) items.unshift({ label: selDevice, total: 0 }); // 已选但本区间没流量的也列出来
-  const row = (val, name, valText) => `<button class="dd-item${selDevice === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
-      <span class="tick">${selDevice === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}</span><span class="val">${valText}</span></button>`;
+  // 已选但本区间没流量的也列出来；本机这台即使没流量也要出现
+  if (selDevice && !known.includes(selDevice)) items.unshift({ label: selDevice, total: 0 });
+  if (curDevice && !items.some(i => i.label === curDevice)) items.unshift({ label: curDevice, total: 0 });
+  const row = (val, name, valText, badge) => `<button class="dd-item${selDevice === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
+      <span class="tick">${selDevice === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}${badge ? `<span class="tag">${escapeHtml(badge)}</span>` : ''}</span><span class="val">${valText}</span></button>`;
   menu.innerHTML = row('', '全部设备', '') + '<div class="dd-sep"></div>' +
-    items.map(it => row(it.label, it.label, fmt(it.total))).join('');
+    items.map(it => row(it.label, it.label, fmt(it.total), it.label === curDevice ? '本机' : '')).join('');
   menu.querySelectorAll('[data-val]').forEach(b => b.onclick = () => {
     selDevice = b.dataset.val;
     applyFilters();
@@ -454,14 +463,16 @@ async function toggleSubMenu() {
   menu.hidden = false;
   $('subbtn').setAttribute('aria-expanded', 'true');
   menu.innerHTML = '<div class="dd-empty">加载中…</div>';
+  await loadHealth();                                  // 标签要跟当前实况
   let items = [];
   try { items = await loadOptions('sub'); } catch (e) { menu.innerHTML = `<div class="dd-empty">${escapeHtml(e.message)}</div>`; return; }
   const known = items.map(i => i.label);
   if (selSub && !known.includes(selSub)) items.unshift({ label: selSub, total: 0 });
-  const row = (val, name, valText) => `<button class="dd-item${selSub === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
-      <span class="tick">${selSub === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}</span><span class="val">${valText}</span></button>`;
+  if (curSub && !items.some(i => i.label === curSub)) items.unshift({ label: curSub, total: 0 }); // 刚切订阅、本区间还没流量
+  const row = (val, name, valText, badge) => `<button class="dd-item${selSub === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
+      <span class="tick">${selSub === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}${badge ? `<span class="tag">${escapeHtml(badge)}</span>` : ''}</span><span class="val">${valText}</span></button>`;
   menu.innerHTML = row('', '全部订阅', '') + '<div class="dd-sep"></div>' +
-    items.map(it => row(it.label, it.label, fmt(it.total))).join('');
+    items.map(it => row(it.label, it.label, fmt(it.total), it.label === curSub ? '当前' : '')).join('');
   menu.querySelectorAll('[data-val]').forEach(b => b.onclick = () => {
     selSub = b.dataset.val;
     applyFilters();
@@ -566,14 +577,24 @@ async function load() {
   }
 }
 
-// 默认选中本机设备与当前订阅；URL 里明确指定过（含“全部”）就不再套默认值
-async function applyDefaults() {
-  if (devPinned && subPinned) return;
+// 取本机设备与当前订阅：菜单里标「本机」/「当前」用。
+// 每次打开下拉都重新取一次（切换订阅后不用刷新页面标签也会跟上）。
+async function loadHealth() {
   try {
     const h = await (await fetch('/api/health')).json();
-    if (!devPinned && h.device) selDevice = h.device;
-    if (!subPinned && h.sub) selSub = h.sub;
-  } catch (e) { /* 取不到就保持“全部” */ }
+    curDevice = h.device || '';
+    curSub = h.sub || '';
+    return h;
+  } catch (e) {
+    return {};
+  }
+}
+
+// 首次访问用本机设备 + 当前订阅填默认值；URL 里明确指定过（含“全部”）就不覆盖。
+async function applyDefaults() {
+  const h = await loadHealth();
+  if (!devPinned && h.device) selDevice = h.device;
+  if (!subPinned && h.sub) selSub = h.sub;
 }
 
 readState();
