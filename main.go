@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -391,7 +392,30 @@ func inExpr(col string, vals []string, args *[]any) string {
 	return col + " IN (" + strings.Join(ph, ",") + ")"
 }
 
-func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
+// multExpr 从节点名里取「倍率:X」（如「新加坡-PRO-FW-SG1-流量倍率:1」），
+// 取不到或解析失败按 1 处理。放在 SQL 里算，省掉把节点名映射带进 Go 的麻烦。
+const multExpr = `(CASE
+	WHEN chain LIKE '%倍率:%'  THEN COALESCE(NULLIF(CAST(SUBSTRING_INDEX(chain, '倍率:', -1) AS DECIMAL(12,4)), 0), 1)
+	WHEN chain LIKE '%倍率：%' THEN COALESCE(NULLIF(CAST(SUBSTRING_INDEX(chain, '倍率：', -1) AS DECIMAL(12,4)), 0), 1)
+	ELSE 1 END)`
+
+// multRe 是 multExpr 的 Go 版本，给 JSONL / 内存路径用；两边的解析规则要保持一致。
+var multRe = regexp.MustCompile(`倍率\s*[:：]?\s*(\d+(?:\.\d+)?)`)
+
+// multiplierOf 返回节点名里标明的流量倍率，认不出来就是 1。
+func multiplierOf(chain string) float64 {
+	m := multRe.FindStringSubmatch(chain)
+	if m == nil {
+		return 1
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || v <= 0 {
+		return 1
+	}
+	return v
+}
+
+func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
 	col, ok := columnOf[dim]
 	if dim == dimDay {
 		col = dayExpr()
@@ -418,9 +442,14 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, fro
 		where = append(where, inExpr(fc, f.Vals, &args))
 	}
 	cond := strings.Join(where, " AND ")
+	w := "1"
+	if weighted {
+		w = multExpr
+	}
 
 	var up, down sql.NullInt64
-	row := m.db.QueryRow("SELECT COALESCE(SUM(up),0), COALESCE(SUM(down),0) FROM traffic_minute WHERE "+cond, args...)
+	row := m.db.QueryRow(fmt.Sprintf(`SELECT CAST(ROUND(COALESCE(SUM(up * %s),0)) AS SIGNED), CAST(ROUND(COALESCE(SUM(down * %s),0)) AS SIGNED)
+		FROM traffic_minute WHERE %s`, w, w, cond), args...)
 	if err := row.Scan(&up, &down); err != nil {
 		return nil, 0, 0, false, err
 	}
@@ -428,8 +457,10 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, fro
 	if limit <= 0 {
 		limit = 200
 	}
-	q := fmt.Sprintf(`SELECT %s AS label, SUM(up) AS u, SUM(down) AS d, COUNT(DISTINCT ts) AS m
-		FROM traffic_minute WHERE %s GROUP BY label ORDER BY (SUM(up)+SUM(down)) DESC LIMIT %d`, col, cond, limit)
+	q := fmt.Sprintf(`SELECT %s AS label, CAST(ROUND(SUM(up * %s)) AS SIGNED) AS u,
+		CAST(ROUND(SUM(down * %s)) AS SIGNED) AS d, COUNT(DISTINCT ts) AS m
+		FROM traffic_minute WHERE %s GROUP BY label ORDER BY (SUM(up * %s)+SUM(down * %s)) DESC LIMIT %d`,
+		col, w, w, cond, w, w, limit)
 	rows, err := m.db.Query(q, args...)
 	if err != nil {
 		return nil, 0, 0, false, err
@@ -513,12 +544,18 @@ func matchFilters(r row, filters []filter) bool {
 	return true
 }
 
-func aggregate(rows []row, dim string, filters []filter) []aggItem {
+func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggItem {
 	acc := make(map[string]*aggItem)
 	minutes := make(map[string]map[int64]struct{})
 	for _, r := range rows {
 		if !matchFilters(r, filters) {
 			continue
+		}
+		up, down := r.Up, r.Down
+		if weighted {
+			if m := multiplierOf(r.Chain); m != 1 {
+				up, down = int64(float64(up)*m), int64(float64(down)*m)
+			}
 		}
 		label := labelOf(r, dim)
 		it := acc[label]
@@ -527,8 +564,8 @@ func aggregate(rows []row, dim string, filters []filter) []aggItem {
 			acc[label] = it
 			minutes[label] = make(map[int64]struct{})
 		}
-		it.Upload += r.Up
-		it.Download += r.Down
+		it.Upload += up
+		it.Download += down
 		minutes[label][r.Minute] = struct{}{}
 	}
 	out := make([]aggItem, 0, len(acc))
@@ -552,8 +589,15 @@ func dropDirect(rows []row) []row {
 	return out
 }
 
-func sumRows(rows []row) (up, down int64) {
+func sumRows(rows []row, weighted bool) (up, down int64) {
 	for _, r := range rows {
+		if weighted {
+			if m := multiplierOf(r.Chain); m != 1 {
+				up += int64(float64(r.Up) * m)
+				down += int64(float64(r.Down) * m)
+				continue
+			}
+		}
 		up += r.Up
 		down += r.Down
 	}
@@ -732,9 +776,9 @@ func main() {
 		up, down  int64
 		truncated bool
 	}
-	queryFn := func(dim string, filters []filter, exclude bool, from, to int64, limit int) result {
+	queryFn := func(dim string, filters []filter, exclude, weighted bool, from, to int64, limit int) result {
 		if my != nil {
-			items, up, down, trunc, err := my.query(dim, filters, exclude, from, to, limit)
+			items, up, down, trunc, err := my.query(dim, filters, exclude, weighted, from, to, limit)
 			if err != nil {
 				log.Printf("query error: %v", err)
 				return result{}
@@ -763,11 +807,11 @@ func main() {
 		if exclude {
 			rows = dropDirect(rows)
 		}
-		items := aggregate(rows, dim, filters)
+		items := aggregate(rows, dim, filters, weighted)
 		if limit > 0 && len(items) > limit {
 			items = items[:limit]
 		}
-		up, down := sumRows(rows)
+		up, down := sumRows(rows, weighted)
 		return result{items, up, down, truncated}
 	}
 
@@ -799,11 +843,12 @@ func main() {
 		from, to := parseRange(q)
 		dim := dimOrDefault(q.Get("dimension"))
 		exclude := isTrue(q.Get("exclude_direct"))
+		weighted := isTrue(q.Get("weighted"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		filters := parseFilters(q)
-		res := queryFn(dim, filters, exclude, from, to, limit)
+		res := queryFn(dim, filters, exclude, weighted, from, to, limit)
 		writeJSON(w, map[string]any{
-			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude,
+			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude, "weighted": weighted,
 			"filters": filters,
 			"upload": res.up, "download": res.down, "total": res.up + res.down,
 			"truncated": res.truncated, "items": res.items,
@@ -817,12 +862,13 @@ func main() {
 		value := q.Get("value")
 		secondary := dimOrDefault(q.Get("secondary"))
 		exclude := isTrue(q.Get("exclude_direct"))
+		weighted := isTrue(q.Get("weighted"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		filters := append(parseFilters(q), filter{Dim: primary, Vals: []string{value}})
-		res := queryFn(secondary, filters, exclude, from, to, limit)
+		res := queryFn(secondary, filters, exclude, weighted, from, to, limit)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "primary": primary, "value": value,
-			"secondary": secondary, "exclude_direct": exclude,
+			"secondary": secondary, "exclude_direct": exclude, "weighted": weighted,
 			"upload": res.up, "download": res.down, "total": res.up + res.down,
 			"truncated": res.truncated, "items": res.items,
 		})
@@ -835,11 +881,12 @@ func main() {
 		primary := q.Get("primary")
 		value := q.Get("value")
 		exclude := isTrue(q.Get("exclude_direct"))
+		weighted := isTrue(q.Get("weighted"))
 		filters := parseFilters(q)
 		if primary != "" && value != "" {
 			filters = append(filters, filter{Dim: primary, Vals: []string{value}})
 		}
-		res := queryFn(dim, filters, exclude, from, to, 0)
+		res := queryFn(dim, filters, exclude, weighted, from, to, 0)
 
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="traffic-%s-%s.csv"`,

@@ -34,11 +34,12 @@
 5. **查询 = 内存窗口 + JSONL 历史**：`queryFn` 先按 `agg.cutoff()` 切一刀，早于窗口的部分读 `js.read()` 补，之后的内存桶补剩下的，两边拼起来再聚合；MySQL 模式则整段直接走 SQL。JSONL 路径有 200 万行上限，超了会带 `truncated`。
 5b. **`day` 是伪维度**：不参与 `key`，聚合时从 `Minute` 现算。JSONL / 内存走 `labelOf` 里的 `time.Unix(r.Minute, 0).Format("2006-01-02")`；MySQL 走 `dayExpr()`——把 `ts` 加上**进程时区偏移**再按 86400 折天，故意不依赖 MySQL 会话时区，保证两条路径切天一致。`columnOf` 里没有它，但 `dimOrDefault`、`parseFilters`（`f_day=`）、`mysqlStore.query` 都单独放行。
 5c. **过滤是多值的**：`filter{Dim, Vals}`；MySQL 拼 `col IN (?,?)`，JSONL 走 `matchFilters` 逐值比对。同一个 `f_device=` 可以重复出现，别假设只有一个值。
+5d. **倍率只在节点名里**：mihomo 不提供倍率字段，只能从 `chain` 字符串里抠「倍率:X」（如 `新加坡-PRO-FW-SG1-流量倍率:1`）。MySQL 用 `multExpr`（`CASE` + `SUBSTRING_INDEX`，认半角/全角冒号，解析失败或 0 都回落到 1），JSONL / 内存用 `multiplierOf`（正则）；**两边规则必须一致**，`main_test.go` 里有对应用例。只有请求带 `weighted=1` 时才乘，DIRECT 名字里没有倍率所以永远是 1x。`up * multExpr` 是 DECIMAL，扫回 Go 前要 `CAST(ROUND(...) AS SIGNED)`。
 6. **零外部依赖**：不要轻易引第三方库，单二进制 + 无 CGO 是这个项目的卖点。
 
 ## 面板状态（web/index.html）
 
-- 状态都在 URL 里：`picked`（维度 `proc`/`host`/`rule`/`chain`/`ip`/`day`）、`selDevices`（设备多选，空=全部）、`selSub`（订阅单选，空=全部）、`trail`（维度内下钻 `[{dim,value}]`）、`hours`、`excludeDirect`。
+- 状态都在 URL 里：`picked`（维度 `proc`/`host`/`rule`/`chain`/`ip`/`day`）、`selDevices`（设备多选，空=全部）、`selSub`（订阅单选，空=全部）、`trail`（维度内下钻 `[{dim,value}]`）、`hours`、`excludeDirect`、`weighted`（倍率折算开关，默认关）。
 - **设备 / 订阅是过滤器，不是表格层级**：两个下拉，选择后直接作用于所有查询。URL 用重复的 `f_device=` 表达多选（后端 `filter.Vals` → `col IN (...)`）；清空时写 `dev=all` / `sub=all`，否则刷新又会套上默认值。
 - **默认值**：首次访问且 URL 没带 `f_device` / `f_sub` 时，用 `/api/health` 的 `device` / `sub`（本机设备 + 当前订阅）填上；改过选择后以 URL 为准。
 - `currentDim()`：顶层返回 `picked`；下钻后 `day` → `picked`、`host` → `proc`、其余 → `host`；`canDrill()` 是 `trail.length < 3`。

@@ -128,7 +128,8 @@
   .card-head h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
   .card-head h2 span { color: #7fb2ff; }
   .card-head .hint { color: var(--dim); font-size: 11.5px; }
-  .card-head #export { margin-left: auto; }
+  .head-actions { display: flex; gap: 8px; margin-left: auto; }
+  .ghost.on { background: #16233a; border-color: #2b4a7a; color: var(--accent-text); }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 9px 16px; }
   th {
@@ -246,7 +247,10 @@
     <div class="card-head">
       <h2>按 <span id="col-name">进程</span> 查看</h2>
       <span class="hint" id="drill-hint"></span>
-      <button id="export" class="ghost">导出 CSV</button>
+      <div class="head-actions">
+        <button id="weighted" class="ghost" title="把节点名里的「倍率:X」乘到流量上，DIRECT 始终 1x">按倍率折算</button>
+        <button id="export" class="ghost">导出 CSV</button>
+      </div>
     </div>
     <table>
       <thead><tr>
@@ -275,6 +279,7 @@ let selSub = '';            // 订阅单选，空 = 全部
 let devPinned = false;      // URL 里明确指定过设备（含“全部”），不再套默认值
 let subPinned = false;
 let excludeDirect = true;
+let weighted = false;       // 按节点名里的「倍率:X」折算
 let trail = [];             // 维度内下钻 [{dim, value}]
 
 const $ = id => document.getElementById(id);
@@ -298,6 +303,7 @@ function readState() {
   }
   if (p.has('dim') && DIM_NAMES[p.get('dim')]) picked = p.get('dim');
   if (p.has('noproxy')) excludeDirect = p.get('noproxy') !== '0';
+  weighted = p.get('weighted') === '1';
   const devs = p.getAll('f_device').filter(Boolean);
   selDevices = devs;
   devPinned = devs.length > 0 || p.get('dev') === 'all';
@@ -318,6 +324,7 @@ function writeState() {
   p.set('h', String(hours));
   p.set('dim', picked);
   p.set('noproxy', excludeDirect ? '1' : '0');
+  p.set('weighted', weighted ? '1' : '0');
   if (selDevices.length) selDevices.forEach(d => p.append('f_device', d));
   else p.set('dev', 'all');                       // 显式“全部”，刷新后不再套默认设备
   if (selSub) p.set('f_sub', selSub); else p.set('sub', 'all');
@@ -338,6 +345,7 @@ function applyUI() {
   });
   document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x.dataset.d === picked));
   $('noproxy').classList.toggle('on', excludeDirect);
+  $('weighted').classList.toggle('on', weighted);
 
   const dev = selDevices.length === 0 ? '全部'
     : selDevices.length === 1 ? selDevices[0]
@@ -409,7 +417,7 @@ function closeMenus() {
 async function loadOptions(dim) {
   const r = range();
   const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=100`
-    + (excludeDirect ? '&exclude_direct=1' : '') + filtersQS(dim);
+    + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS(dim);
   const resp = await fetch(url);
   if (!resp.ok) throw new Error('HTTP ' + resp.status);
   return (await resp.json()).items;
@@ -485,10 +493,16 @@ $('noproxy').onclick = () => {
   applyFilters();
 };
 
+$('weighted').onclick = () => {
+  weighted = !weighted;
+  applyFilters();
+};
+
 $('export').onclick = () => {
   const r = range();
   let url = `/api/export?start=${r.start}&end=${r.end}&dimension=${currentDim()}`;
   if (excludeDirect) url += '&exclude_direct=1';
+  if (weighted) url += '&weighted=1';
   window.location.href = url + filtersQS();
 };
 
@@ -509,10 +523,10 @@ async function load() {
   const dim = currentDim();
   const r = range();
   const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=200`
-    + (excludeDirect ? '&exclude_direct=1' : '') + filtersQS();
+    + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
 
   $('col-name').textContent = DIM_NAMES[dim];
-  $('s-window').textContent = `${fmtTime(r.start)} → ${fmtTime(r.end)}`;
+  $('s-window').textContent = `${fmtTime(r.start)} → ${fmtTime(r.end)}` + (weighted ? ' · 已按倍率折算' : '');
   $('drill-hint').textContent = canDrill() ? '点击行下钻' : '';
 
   try {
