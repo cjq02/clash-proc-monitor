@@ -31,8 +31,16 @@
 2. **负增量归零**：mihomo 计数器可能因为重启归零，`dUp < 0` 时按 0 处理，否则数据会被拉低。
 3. **连接消失**：从 `seen` 删除即可，已计的部分不会重复。
 4. **`process` 为空**归到 `unknown`，不要报错。
-5. **查询只读内存**，不读 JSONL。要支持长历史需要加回填逻辑（目前故意不做，保持简单）。
+5. **查询 = 内存窗口 + JSONL 历史**：`queryFn` 先按 `agg.cutoff()` 切一刀，早于窗口的部分读 `js.read()` 补，之后的内存桶补剩下的，两边拼起来再聚合；MySQL 模式则整段直接走 SQL。JSONL 路径有 200 万行上限，超了会带 `truncated`。
+5b. **`day` 是伪维度**：不参与 `key`，聚合时从 `Minute` 现算。JSONL / 内存走 `labelOf` 里的 `time.Unix(r.Minute, 0).Format("2006-01-02")`；MySQL 走 `dayExpr()`——把 `ts` 加上**进程时区偏移**再按 86400 折天，故意不依赖 MySQL 会话时区，保证两条路径切天一致。`columnOf` 里没有它，但 `dimOrDefault`、`parseFilters`（`f_day=`）、`mysqlStore.query` 都单独放行。
 6. **零外部依赖**：不要轻易引第三方库，单二进制 + 无 CGO 是这个项目的卖点。
+
+## 面板状态（web/index.html）
+
+- `picked`：维度选择（`proc`/`host`/`rule`/`chain`/`ip`/`day`）；`trail`：过滤链 `[{dim,value}]`；`hours`、`excludeDirect` 共同写进 URL，刷新可还原。
+- `currentDim()` **由 trail 最后一项推导**，不是按长度硬编码：空 → 设备，`device` → 订阅，`sub` → `picked`，`day` → 域名（点进某天后看当天明细）。加新维度时按这个思路接，别再加 `trail.length === N` 的分支。
+- **面包屑 = 过滤器**：点某项会 `trail.slice(0, lv)`，即移除该项及其之后的所有过滤，回到它所在那一层的列表。之前写成 `lv + 1`（保留该项）导致点最后一项是空操作，别改回去。
+- `picked === 'day'` 是模式开关：不要求先选设备/订阅，直接按天出总量；点某天会把 `picked` 切成 `host` 继续下钻。按天的行优先按日期升序排（其余维度按总量降序）。
 
 ## 本地开发
 
@@ -46,7 +54,14 @@ $env:MIHOMO_SECRET = "<secret>"
 
 # 冒烟测试
 curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 3600)&end=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())&dimension=proc"
+
+# 按天
+curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 604800)&end=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())&dimension=day"
 ```
+
+**改 `web/index.html` 必须重新编译**：页面是 `//go:embed` 进二进制的，不重编 / 不重启就还是旧页面。而正在跑的 exe 在 Windows 上会锁文件，得先 `Stop-Process` 再 `go build`，然后按原参数重启（secret 在 Clash Verge 的 `clash-verge.yaml` 的 `secret:`，或用 `$env:MIHOMO_SECRET`）。
+
+验证前端逻辑可以不用浏览器：把 `<script>` 抽出来，塞进一个 `document`/`location`/`history`/`fetch` 的桩后 `node` 跑，直接断言 `currentDim()` / `canDrill()`。
 
 期望看到形如 `{"label":"msedge.exe", ...}` 的结果；如果全是 `unknown`，说明 mihomo 的 `find-process-mode` 没开。
 

@@ -365,6 +365,16 @@ var columnOf = map[string]string{
 	"chain": "chain", "ip": "ip", "sub": "sub", "device": "device",
 }
 
+// dimDay 是伪维度：不按列分组，而是按本地日历天分组。
+const dimDay = "day"
+
+// dayExpr 把 ts（分钟时间戳）折叠成本地日期。偏移量取自进程时区，因此不依赖
+// MySQL 会话时区，和 JSONL 路径的 time.Format 结果一致。
+func dayExpr() string {
+	_, off := time.Now().Zone()
+	return fmt.Sprintf("CAST(CAST(DATE_ADD('1970-01-01', INTERVAL FLOOR((ts + %d) / 86400) DAY) AS DATE) AS CHAR)", off)
+}
+
 // filter narrows a query to one dimension value, e.g. device = "LAPTOP-CJQ".
 type filter struct {
 	Dim string
@@ -373,7 +383,9 @@ type filter struct {
 
 func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
 	col, ok := columnOf[dim]
-	if !ok {
+	if dim == dimDay {
+		col = dayExpr()
+	} else if !ok {
 		col = "host"
 	}
 	where := []string{"ts >= ?", "ts <= ?"}
@@ -382,6 +394,11 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, fro
 		where = append(where, "chain <> 'DIRECT'")
 	}
 	for _, f := range filters {
+		if f.Dim == dimDay {
+			where = append(where, dayExpr()+" = ?")
+			args = append(args, f.Val)
+			continue
+		}
 		fc, ok := columnOf[f.Dim]
 		if !ok {
 			continue
@@ -454,6 +471,8 @@ func labelOf(r row, dim string) string {
 		v = r.Sub
 	case "device":
 		v = r.Device
+	case dimDay:
+		v = time.Unix(r.Minute, 0).Format("2006-01-02")
 	default:
 		v = r.Host
 	}
@@ -838,7 +857,7 @@ func parseRange(q map[string][]string) (from, to int64) {
 
 // parseFilters reads f_device / f_sub / f_proc / ... query params.
 func parseFilters(q map[string][]string) []filter {
-	dims := []string{"device", "sub", "proc", "host", "rule", "chain", "ip"}
+	dims := []string{"device", "sub", "proc", "host", "rule", "chain", "ip", dimDay}
 	out := make([]filter, 0, len(dims))
 	for _, d := range dims {
 		if v := q["f_"+d]; len(v) > 0 && v[0] != "" {
@@ -849,6 +868,9 @@ func parseFilters(q map[string][]string) []filter {
 }
 
 func dimOrDefault(d string) string {
+	if d == dimDay {
+		return d
+	}
 	if _, ok := columnOf[d]; ok {
 		return d
 	}

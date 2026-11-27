@@ -50,6 +50,7 @@
   <button data-h="24" class="on">24 小时</button>
   <button data-h="72">3 天</button>
   <button data-h="168">7 天</button>
+  <button data-h="720">30 天</button>
 </div>
 
 <div class="bar">
@@ -59,6 +60,7 @@
   <button data-d="rule">规则</button>
   <button data-d="chain">节点</button>
   <button data-d="ip">IP</button>
+  <button data-d="day">按天</button>
   <button id="noproxy" class="on spacer" title="关闭后会把 DIRECT 直连流量也算进来">仅看代理流量</button>
   <button id="export">导出 CSV</button>
 </div>
@@ -82,10 +84,10 @@
 </table>
 
 <script>
-const DIM_NAMES = { device: '设备', sub: '订阅', proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP' };
-const HOUR_CHOICES = [1, 6, 24, 72, 168];
+const DIM_NAMES = { device: '设备', sub: '订阅', proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期' };
+const HOUR_CHOICES = [1, 6, 24, 72, 168, 720];
 let hours = 24;
-let picked = 'proc';        // 第三层用哪个维度
+let picked = 'proc';        // 维度切换：进程/域名/... 或按天(day)
 let excludeDirect = true;
 let trail = [];             // [{dim, value}] 逐层过滤
 
@@ -128,11 +130,14 @@ function applyUI() {
   $('noproxy').classList.toggle('on', excludeDirect);
 }
 
-// 当前层展示什么维度：设备 → 订阅 → 选中的维度 → 域名(再下钻一层)
+// 当前层展示什么维度：设备 → 订阅 → 选中的维度 → 域名/进程；按天模式直接按天
 function currentDim() {
-  if (trail.length === 0) return 'device';
-  if (trail.length === 1) return 'sub';
-  if (trail.length === 2) return picked;
+  if (picked === 'day') return 'day';
+  const last = trail[trail.length - 1];
+  if (!last) return 'device';
+  if (last.dim === 'device') return 'sub';
+  if (last.dim === 'sub') return picked;
+  if (last.dim === 'day') return 'host';      // 从某一天点进去，看当天域名
   return picked === 'host' ? 'proc' : 'host';
 }
 const canDrill = () => trail.length < 3;
@@ -188,8 +193,7 @@ function renderCrumb() {
   const parts = [`<a data-level="-1">全部设备</a>`];
   trail.forEach((t, i) => {
     parts.push('<span class="sep">›</span>');
-    parts.push(`${DIM_NAMES[t.dim]} <code>${escapeHtml(t.value)}</code>`);
-    parts.push(`<a data-level="${i}" title="返回到这一层">✕</a>`);
+    parts.push(`<a data-level="${i}" title="移除这个过滤，回到上一层">${DIM_NAMES[t.dim]} <code>${escapeHtml(t.value)}</code> ✕</a>`);
   });
   parts.push('<span class="sep">›</span>');
   parts.push(`<b>${DIM_NAMES[dim]}</b>`);
@@ -197,7 +201,7 @@ function renderCrumb() {
 
   $('crumb').querySelectorAll('a[data-level]').forEach(a => a.onclick = () => {
     const lv = +a.dataset.level;      // -1 = 回到设备列表
-    trail = lv < 0 ? [] : trail.slice(0, lv + 1);
+    trail = lv < 0 ? [] : trail.slice(0, lv);
     writeState();
     renderCrumb();
     load();
@@ -216,6 +220,7 @@ async function load() {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const d = await resp.json();
+    if (dim === 'day') d.items.sort((a, b) => a.label.localeCompare(b.label)); // 日期按时间正序
     const max = Math.max(1, ...d.items.map(i => i.total));
     $('s-up').textContent = fmt(d.upload);
     $('s-down').textContent = fmt(d.download);
@@ -238,6 +243,10 @@ async function load() {
     tb.querySelectorAll('tr.row').forEach(tr => tr.onclick = () => {
       if (!canDrill()) return;
       trail.push({ dim, value: tr.dataset.label });
+      if (dim === 'day') {        // 点进某一天：换成看当天的域名
+        picked = 'host';
+        applyUI();
+      }
       writeState();
       renderCrumb();
       load();

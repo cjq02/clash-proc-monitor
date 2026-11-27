@@ -89,7 +89,7 @@ $env:MIHOMO_SECRET = "你的secret"
 | `GET /api/export?start=&end=&dimension=&primary=&value=` | 导出 CSV |
 
 - `start` / `end`：Unix 时间戳，秒或毫秒都支持（毫秒会自动折算）
-- `dimension` / `primary` / `secondary`：`proc` / `host` / `rule` / `chain` / `ip`
+- `dimension` / `primary` / `secondary`：`proc` / `host` / `rule` / `chain` / `ip` / `day`
 - `exclude_direct=1`：只统计走代理的流量（排除 `DIRECT`）。**API 默认包含直连，面板默认排除**
 - 任意过滤：`f_device=`、`f_sub=`、`f_proc=`、`f_host=`、`f_rule=`、`f_chain=`、`f_ip=`，可叠加
 
