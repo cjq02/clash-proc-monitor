@@ -74,6 +74,16 @@ curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.
 
 期望看到形如 `{"label":"msedge.exe", ...}` 的结果；如果全是 `unknown`，说明 mihomo 的 `find-process-mode` 没开。
 
+## 提交约定（2026-11-27）
+
+两台机器共用这个 GitHub 仓库，**改完直接提交并推送，不用等用户确认**：
+
+1. `git status` 扫一眼，确认没混进 `data/`、`*.log`、`*.exe`、密码 txt（`.gitignore` 已挡，但还是看一眼）
+2. `git add` 相关文件 → `git commit` → `git push origin main`
+3. commit message 用中文 + 前缀：`feat:` / `fix:` / `docs:` / `chore:`
+4. 一次改动一个 commit，文档类（`AGENTS.md` 的部署信息、`docs/`）和代码类分开，方便另一台机器拉下来看清
+5. **push 失败就保留本地 commit 并如实报错**（代理 / 网络问题常见），不要 `reset` 掉、不要 force push
+
 ## 环境依赖
 
 - **mihomo 外部控制器**：`http://127.0.0.1:9097`，需要 `enable_external_controller: true`
@@ -81,20 +91,37 @@ curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.
 
 Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-process-mode: always`，然后**重启 Clash Verge**。
 
-## 本机部署（Windows 自启，2026-11-27）
+## 部署：两台机器写同一个 MySQL（2026-11-27）
 
-- 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
-- 存储：**远程 MySQL**（2026-11-27 从 JSONL 切过来），`43.138.230.64:3306/clash_traffic`，设备名 `CJQ-HOME`（另一台是 `LAPTOP-CJQ`）
-  - `data\*.jsonl` 是切换前的本地数据，MySQL 模式下不再读写，也不会自动迁移
-  - `/api/health` 的 `storage` 必须是 `mysql`；是 `jsonl` 说明 `-mysql-dsn` 没传进去
+**共用约定**
+
+- 存储：**远程 MySQL** `43.138.230.64:3306/clash_traffic`，表 `traffic_minute`（`schema.sql` 只在服务器上跑过一次，客户端不用建表）
+- **每台机器一个 `-device`，必须唯一**，面板靠它分设备。改系统主机名**不会**自动改 `-device`——它写死在启动脚本里
+- 密码文件（明文，别进 git / 网盘）：MySQL 密码 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`，mihomo secret `D:\me\docs\traffic-monitor\secret.txt`
+- `/api/health` 的 `storage` 必须是 `mysql`；是 `jsonl` 说明 `-mysql-dsn` 没传进去
+- `data\*.jsonl` 是切 MySQL 之前的本地数据，两种模式互不迁移
+- 加第三台机器的完整步骤见 `docs/setup-on-another-pc.md`
+
+### 本机 A：CJQ-LAPTOP（Windows 用户 Lenovo）
+
+- 仓库 / 二进制：`D:\me\git\clash-proc-monitor\clash-proc-monitor.exe`
+- 设备名 `CJQ-LAPTOP`：机器原名 `LAPTOP-CJQ`，2026-11-27 改名后 `-device` 一并改掉，库里旧行用 `UPDATE traffic_minute SET device='CJQ-LAPTOP' WHERE device='LAPTOP-CJQ'` 回填（6377 行；`key_hash` 是生成列会自动重算，目标设备无行时不会冲突）
+- 自启：Startup 文件夹里的 `ClashProcMonitor.vbs`（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`），无窗口，运行时读上面两个密码文件拼 DSN。**没有计划任务**
+- 日志：vbs 不重定向，`run.out.log` / `run.err.log` 只是手动前台启动时留下的；要排查就临时前台跑一次
+- 重启：`Get-NetTCPConnection -LocalPort 18081 -State Listen` 找 PID → `Stop-Process` → `wscript.exe "<那个 vbs>"`
+- Startup 里另外两个条目（旧版 `ClashTrafficMonitor.vbs`、`Clash Verge.lnk`）在 2026-11-27 21:30 左右丢失且未恢复；现在只剩本项目的 vbs、`ClashTrafficSnapshot.vbs`、`Telegram.lnk`
+- mihomo secret 用 `D:\me\docs\traffic-monitor\secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
+
+### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
+
+- 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动脚本里 `>>` 重定向，无轮转）
 - 自启：计划任务 `clash-proc-monitor`，**登录时**触发，跑 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，失败自动重启 3 次
-  - 启动脚本从 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`、`D:\me\docs\traffic-monitor\secret.txt` 读密码（明文，别进 git / 网盘）
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
   - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
 - 启动参数：`-listen 127.0.0.1:18081 -mihomo http://127.0.0.1:9097 -device CJQ-HOME -sub-file %APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml -mysql-dsn "clash:<密码>@tcp(43.138.230.64:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"`
-- 本机 mihomo secret 就是字面量 `set-your-secret`（`E:\Shared` 里那台机器的 64 位 secret 在本机是 401）
+- mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401）
 - Clash Verge 侧改动：`verge.yaml` 的 `enable_external_controller: true`、`profiles/Merge.yaml` 加 `find-process-mode: always`；两者的 `.bak_autostart_setup` 备份留在原目录
 
 ## 分流规则（大流量走直连）
@@ -114,7 +141,8 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 ## 坑
 
-- 端口 8080 / 18080 / 18888 在本机已被占用，测试用 **18081**
+- 端口 8080 / 18080 / 18888 在 A 机已被占用，测试用 **18081**
+- **改 `-device` 不会迁移历史**：库里旧行仍挂在旧名字下，面板会多出一台设备，需要 `UPDATE traffic_minute SET device=<新名> WHERE device=<旧名>` 回填；要避免主键冲突就先确认新名字下没有行
 - **设备下拉不再受订阅过滤影响**（2026-11-27 修）：搜索设备列表时 `filtersQS('device')` 不带 `f_sub`，所以两台机器的 Clash Verge profile 名不同也不会互相隐藏。注意**表格本身**仍按当前选中的订阅过滤，想看某台机器在别的订阅下的流量还是要「订阅 → 全部」
 - 改 Merge 后不重启 Clash Verge 不生效（运行时配置是启动时生成的）
 - Windows 上 mihomo 以服务身份运行，进程名能读到；如果改成用户态运行，某些系统进程可能读不到，会落到 `unknown`
