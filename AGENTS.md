@@ -47,13 +47,15 @@
 - `currentDim()`：顶层返回 `picked`；下钻后 `day` → `picked`、`host` → `proc`、其余 → `host`；`canDrill()` 是 `trail.length < 3`。
 - **面包屑 = 下钻过滤器**：点某项 `trail.slice(0, i)`（移除该项及之后）。别改成 `slice(0, i + 1)`，那样点最后一项是空操作。
 - **按天按整天算**：`isDayView()`（`picked === 'day'` 或 trail 里有 `day`）时 `range()` 从本地 0 点往前推 `days = round(hours/24)` 天，避免滚动窗口把最早那天截断；此时 1 小时 / 6 小时置灰、24 小时显示成「今天」。其它维度仍是滚动小时窗口。
-- 下拉选项来自 `/api/aggregate?dimension=device|sub`，并且**跳过该维度自己的过滤**（否则选完 A 设备，菜单里就只剩 A）。
+- 下拉选项来自 `/api/aggregate?dimension=device|sub`，并且**跳过该维度自己的过滤**（否则选完 A 设备，菜单里就只剩 A）。「设备」下拉还额外跳过订阅过滤：设备是物理机器，不属于某个订阅（2026-11-27 加，`filtersQS` 里 `skip !== 'device'` 那句）。
 
 ## 本地开发
 
 ```powershell
-# 编译
-go build -o clash-proc-monitor.exe .
+# 编译（本机 Go 装在 %LOCALAPPDATA%\Programs\go，已加入用户 PATH；新开终端才生效）
+$env:Path = "$env:LOCALAPPDATA\Programs\go\bin;$env:Path"
+$env:GOPROXY = "https://goproxy.cn,direct"   # proxy.golang.org 不通时用这个
+go build -trimpath -o clash-proc-monitor.exe .
 
 # 运行（secret 从 ownclash 配置里取）
 $env:MIHOMO_SECRET = "<secret>"
@@ -79,6 +81,22 @@ curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.
 
 Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-process-mode: always`，然后**重启 Clash Verge**。
 
+## 本机部署（Windows 自启，2026-11-27）
+
+- 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
+- 存储：**远程 MySQL**（2026-11-27 从 JSONL 切过来），`43.138.230.64:3306/clash_traffic`，设备名 `CJQ-HOME`（另一台是 `LAPTOP-CJQ`）
+  - `data\*.jsonl` 是切换前的本地数据，MySQL 模式下不再读写，也不会自动迁移
+  - `/api/health` 的 `storage` 必须是 `mysql`；是 `jsonl` 说明 `-mysql-dsn` 没传进去
+- 启动日志：`data\monitor.log`（启动脚本里 `>>` 重定向，无轮转）
+- 自启：计划任务 `clash-proc-monitor`，**登录时**触发，跑 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，失败自动重启 3 次
+  - 启动脚本从 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`、`D:\me\docs\traffic-monitor\secret.txt` 读密码（明文，别进 git / 网盘）
+  - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
+  - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
+  - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
+- 启动参数：`-listen 127.0.0.1:18081 -mihomo http://127.0.0.1:9097 -device CJQ-HOME -sub-file %APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml -mysql-dsn "clash:<密码>@tcp(43.138.230.64:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"`
+- 本机 mihomo secret 就是字面量 `set-your-secret`（`E:\Shared` 里那台机器的 64 位 secret 在本机是 401）
+- Clash Verge 侧改动：`verge.yaml` 的 `enable_external_controller: true`、`profiles/Merge.yaml` 加 `find-process-mode: always`；两者的 `.bak_autostart_setup` 备份留在原目录
+
 ## 分流规则（大流量走直连）
 
 2026-11-27 加的直连规则放在 Clash Verge 的「规则」扩展里，每个订阅 profile 各一份：
@@ -97,5 +115,6 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 ## 坑
 
 - 端口 8080 / 18080 / 18888 在本机已被占用，测试用 **18081**
+- **设备下拉不再受订阅过滤影响**（2026-11-27 修）：搜索设备列表时 `filtersQS('device')` 不带 `f_sub`，所以两台机器的 Clash Verge profile 名不同也不会互相隐藏。注意**表格本身**仍按当前选中的订阅过滤，想看某台机器在别的订阅下的流量还是要「订阅 → 全部」
 - 改 Merge 后不重启 Clash Verge 不生效（运行时配置是启动时生成的）
 - Windows 上 mihomo 以服务身份运行，进程名能读到；如果改成用户态运行，某些系统进程可能读不到，会落到 `unknown`

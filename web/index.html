@@ -370,10 +370,12 @@ function currentDim() {
 const canDrill = () => trail.length < 3;
 
 // skip: 取下拉选项时不要把当前维度自己的过滤带上
+// 设备是物理机器，和订阅无关：取设备列表时也跳过订阅过滤，
+// 否则两台机器用了不同 profile 名时，设备下拉会只剩自己那台。
 function filtersQS(skip) {
   const parts = [];
   if (skip !== 'device') selDevices.forEach(d => parts.push('f_device=' + encodeURIComponent(d)));
-  if (skip !== 'sub' && selSub) parts.push('f_sub=' + encodeURIComponent(selSub));
+  if (skip !== 'sub' && skip !== 'device' && selSub) parts.push('f_sub=' + encodeURIComponent(selSub));
   trail.forEach(t => parts.push(`f_${t.dim}=${encodeURIComponent(t.value)}`));
   return parts.map(s => '&' + s).join('');
 }
