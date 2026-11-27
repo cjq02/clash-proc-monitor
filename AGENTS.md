@@ -33,15 +33,18 @@
 4. **`process` 为空**归到 `unknown`，不要报错。
 5. **查询 = 内存窗口 + JSONL 历史**：`queryFn` 先按 `agg.cutoff()` 切一刀，早于窗口的部分读 `js.read()` 补，之后的内存桶补剩下的，两边拼起来再聚合；MySQL 模式则整段直接走 SQL。JSONL 路径有 200 万行上限，超了会带 `truncated`。
 5b. **`day` 是伪维度**：不参与 `key`，聚合时从 `Minute` 现算。JSONL / 内存走 `labelOf` 里的 `time.Unix(r.Minute, 0).Format("2006-01-02")`；MySQL 走 `dayExpr()`——把 `ts` 加上**进程时区偏移**再按 86400 折天，故意不依赖 MySQL 会话时区，保证两条路径切天一致。`columnOf` 里没有它，但 `dimOrDefault`、`parseFilters`（`f_day=`）、`mysqlStore.query` 都单独放行。
+5c. **过滤是多值的**：`filter{Dim, Vals}`；MySQL 拼 `col IN (?,?)`，JSONL 走 `matchFilters` 逐值比对。同一个 `f_device=` 可以重复出现，别假设只有一个值。
 6. **零外部依赖**：不要轻易引第三方库，单二进制 + 无 CGO 是这个项目的卖点。
 
 ## 面板状态（web/index.html）
 
-- `picked`：维度选择（`proc`/`host`/`rule`/`chain`/`ip`/`day`）；`trail`：过滤链 `[{dim,value}]`；`hours`、`excludeDirect` 共同写进 URL，刷新可还原。
-- `currentDim()` **由 trail 最后一项推导**，不是按长度硬编码：空 → 设备，`device` → 订阅，`sub` / `day` → `picked`（点某天会把 `picked` 切成 `host`，所以默认看当天域名）。加新维度时按这个思路接，别再加 `trail.length === N` 的分支。
-- **按天按整天算**：`isDayView()`（`picked === 'day'` 或 trail 里有 `day`）时 `range()` 从本地 0 点往前推 `days = round(hours/24)` 天，避免滚动窗口把最早那天截断；此时 1 小时 / 6 小时按钮置灰，24 小时按钮文案变「今天」。其它维度仍是滚动小时窗口。
-- **面包屑 = 过滤器**：点某项会 `trail.slice(0, lv)`，即移除该项及其之后的所有过滤，回到它所在那一层的列表。之前写成 `lv + 1`（保留该项）导致点最后一项是空操作，别改回去。
-- `picked === 'day'` 是模式开关：不要求先选设备/订阅，直接按天出总量；点某天会把 `picked` 切成 `host` 继续下钻。按天的行优先按日期升序排（其余维度按总量降序）。
+- 状态都在 URL 里：`picked`（维度 `proc`/`host`/`rule`/`chain`/`ip`/`day`）、`selDevices`（设备多选，空=全部）、`selSub`（订阅单选，空=全部）、`trail`（维度内下钻 `[{dim,value}]`）、`hours`、`excludeDirect`。
+- **设备 / 订阅是过滤器，不是表格层级**：两个下拉，选择后直接作用于所有查询。URL 用重复的 `f_device=` 表达多选（后端 `filter.Vals` → `col IN (...)`）；清空时写 `dev=all` / `sub=all`，否则刷新又会套上默认值。
+- **默认值**：首次访问且 URL 没带 `f_device` / `f_sub` 时，用 `/api/health` 的 `device` / `sub`（本机设备 + 当前订阅）填上；改过选择后以 URL 为准。
+- `currentDim()`：顶层返回 `picked`；下钻后 `day` → `picked`、`host` → `proc`、其余 → `host`；`canDrill()` 是 `trail.length < 3`。
+- **面包屑 = 下钻过滤器**：点某项 `trail.slice(0, i)`（移除该项及之后）。别改成 `slice(0, i + 1)`，那样点最后一项是空操作。
+- **按天按整天算**：`isDayView()`（`picked === 'day'` 或 trail 里有 `day`）时 `range()` 从本地 0 点往前推 `days = round(hours/24)` 天，避免滚动窗口把最早那天截断；此时 1 小时 / 6 小时置灰、24 小时显示成「今天」。其它维度仍是滚动小时窗口。
+- 下拉选项来自 `/api/aggregate?dimension=device|sub`，并且**跳过该维度自己的过滤**（否则选完 A 设备，菜单里就只剩 A）。
 
 ## 本地开发
 

@@ -5,93 +5,277 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Clash 流量监控</title>
 <style>
-  :root { color-scheme: dark; }
+  :root {
+    color-scheme: dark;
+    --bg: #0e1116;
+    --panel: #151a21;
+    --panel-2: #0f141a;
+    --line: #222a34;
+    --line-soft: #1a2129;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --dim: #6e7781;
+    --accent: #2f6fed;
+    --accent-text: #cfe0ff;
+    --warn: #f0883e;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 24px; font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
-         background: #14161a; color: #e6e8eb; }
-  h1 { font-size: 18px; margin: 0 0 4px; }
-  .sub { color: #8b939e; font-size: 12px; margin-bottom: 18px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
-  button { background: #22262d; color: #cfd4da; border: 1px solid #2f353d; border-radius: 6px;
-           padding: 5px 12px; cursor: pointer; font-size: 13px; }
-  button.on { background: #2d6cdf; border-color: #2d6cdf; color: #fff; }
-  button:hover { border-color: #4a94ff; }
-  button:disabled { opacity: .35; cursor: not-allowed; border-color: #2f353d; }
-  .stats { display: flex; gap: 18px; margin: 0 0 14px; color: #9aa3ad; font-size: 13px; align-items: center; }
-  .stats b { color: #e6e8eb; font-weight: 600; }
-  .crumb { background: #1b2531; border: 1px solid #24374d; border-radius: 6px; padding: 7px 10px;
-           margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
-  .crumb a { color: #7fb2ff; cursor: pointer; text-decoration: none; }
-  .crumb a:hover { text-decoration: underline; }
-  .crumb .sep { color: #4c5666; }
-  .crumb code { color: #e6e8eb; background: #24313f; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #23272e; }
-  th { color: #8b939e; font-weight: 500; font-size: 12px; position: sticky; top: 0; background: #14161a; }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  tr.row:hover td { background: #1a1e24; cursor: pointer; }
-  tr.row:hover td:first-child { color: #7fb2ff; }
-  tr.row.leaf:hover td { cursor: default; }
-  .bar-cell { position: relative; }
-  .bar-fill { position: absolute; left: 0; top: 4px; bottom: 4px; background: #2d6cdf33; border-radius: 3px; }
-  .err { color: #ff6b6b; }
-  code { background: #1d2127; padding: 1px 5px; border-radius: 4px; }
-  .spacer { margin-left: auto; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 26px 24px 48px; }
+
+  /* ---- header ---- */
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+  h1 { font-size: 19px; font-weight: 600; margin: 0 0 3px; letter-spacing: .2px; }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .sub code { background: #1b222b; padding: 0 4px; border-radius: 4px; font-size: 12px; }
+  .status { display: flex; align-items: center; gap: 7px; padding-top: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .status .dot { width: 6px; height: 6px; border-radius: 50%; background: #3fb950; box-shadow: 0 0 0 3px #3fb95022; }
+
+  /* ---- controls ---- */
+  .controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 11px 13px; margin-bottom: 12px;
+  }
+  .ctl { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .ctl-label { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+  .seg button {
+    border: 0; background: transparent; color: #a9b3bf; font: inherit; font-size: 12.5px;
+    padding: 4px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+  }
+  .seg button:hover:not(:disabled) { color: var(--text); background: #1a222c; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .seg button:disabled { opacity: .3; cursor: not-allowed; }
+  .actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  .ghost {
+    font: inherit; font-size: 12.5px; padding: 4px 10px; border-radius: 8px; cursor: pointer;
+    background: transparent; border: 1px solid var(--line); color: #a9b3bf; white-space: nowrap;
+  }
+  .ghost:hover { border-color: #3d4b5c; color: var(--text); }
+  .toggle {
+    font: inherit; font-size: 12.5px; padding: 4px 10px; border-radius: 8px; cursor: pointer;
+    background: transparent; border: 1px solid var(--line); color: #a9b3bf; white-space: nowrap;
+  }
+  .toggle:hover { border-color: #3d4b5c; color: var(--text); }
+  .toggle.on { background: #16233a; border-color: #2b4a7a; color: var(--accent-text); }
+
+  /* ---- dropdown ---- */
+  .dd { position: relative; }
+  .dd-btn {
+    display: inline-flex; align-items: center; gap: 7px; max-width: 210px;
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+    color: #a9b3bf; font: inherit; font-size: 12.5px; padding: 4px 9px; cursor: pointer;
+  }
+  .dd-btn:hover { border-color: #3d4b5c; color: var(--text); }
+  .dd-btn.on { border-color: #2b4a7a; background: #16233a; color: var(--accent-text); }
+  .dd-key { color: var(--dim); }
+  .dd-btn.on .dd-key { color: #7fa8e8; }
+  .dd-btn b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .caret { flex: none; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid #6e7781; }
+  .dd-menu {
+    position: absolute; z-index: 30; top: calc(100% + 6px); left: 0;
+    min-width: 240px; max-width: 320px; max-height: 340px; overflow: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 16px 40px #0009; padding: 5px;
+  }
+  .dd-menu[hidden] { display: none; }
+  .dd-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+    background: transparent; border: 0; color: #c6cdd5; font: inherit; font-size: 12.5px;
+    padding: 6px 8px; border-radius: 7px; cursor: pointer;
+  }
+  .dd-item:hover { background: #1a222c; }
+  .dd-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dd-item .val { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .dd-item .tick { width: 10px; color: #7fb2ff; flex: none; }
+  .dd-item.on { color: var(--text); }
+  input[type=checkbox] { accent-color: var(--accent); margin: 0; flex: none; }
+  .dd-sep { height: 1px; background: var(--line-soft); margin: 5px 4px; }
+  .dd-empty { padding: 12px 8px; color: var(--dim); font-size: 12px; text-align: center; }
+
+  /* ---- breadcrumb ---- */
+  .crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 12px; font-size: 12.5px; }
+  .crumb[hidden] { display: none; }
+  .crumb a {
+    display: inline-flex; align-items: center; gap: 5px; cursor: pointer; text-decoration: none;
+    background: var(--panel); border: 1px solid var(--line); color: #a9b3bf;
+    padding: 2px 9px; border-radius: 999px; max-width: min(42ch, 100%);
+  }
+  .crumb a:hover { border-color: #3d4b5c; color: var(--text); }
+  .crumb a b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .crumb .x { color: #515a66; font-size: 10px; }
+  .crumb a:hover .x { color: #f85149; }
+  .crumb .sep { color: #39424e; }
+
+  /* ---- stats ---- */
+  .stats { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 24px; margin: 0 0 14px; }
+  .stat { display: flex; flex-direction: column; gap: 1px; }
+  .stat span { color: var(--muted); font-size: 11.5px; }
+  .stat b { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat.total b { color: #7fb2ff; }
+  .window { margin-left: auto; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .note { color: var(--warn); font-size: 12px; }
+
+  /* ---- table ---- */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+  .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 11px 16px; border-bottom: 1px solid var(--line-soft); }
+  .card-head h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
+  .card-head h2 span { color: #7fb2ff; }
+  .card-head .hint { color: var(--dim); font-size: 11.5px; }
+  .card-head #export { margin-left: auto; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 9px 16px; }
+  th {
+    color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap;
+    border-bottom: 1px solid var(--line-soft); background: var(--panel);
+    position: sticky; top: 0;
+  }
+  td { border-bottom: 1px solid var(--line-soft); }
+  tbody tr:last-child td { border-bottom: 0; }
+  tr.row { cursor: pointer; }
+  tr.row.leaf { cursor: default; }
+  tr.row:hover td { background: #171e26; }
+  th.idx, td.idx { width: 46px; color: #515a66; }
+  td.label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  th.num, td.num { width: 96px; }
+  .num { text-align: right; white-space: nowrap; }
+  .num.up, .num.down { color: #b8c2cc; }
+  .num.total { font-weight: 600; }
+  .bar-cell { width: 22%; }
+  .bar-inner { display: flex; align-items: center; gap: 9px; }
+  .bar { position: relative; flex: 1; height: 6px; border-radius: 4px; background: #1b232c; overflow: hidden; }
+  .bar i { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 4px; background: linear-gradient(90deg, #2a5fd0, #4f92ff); }
+  .pct { width: 46px; text-align: right; color: var(--dim); font-size: 11.5px; }
+  td.empty { text-align: center; color: var(--dim); padding: 40px 16px; }
+  td.error { text-align: center; color: #ff7b72; padding: 40px 16px; }
+
+  @media (max-width: 780px) {
+    .wrap { padding: 18px 12px 32px; }
+    header { flex-direction: column; gap: 6px; }
+    .status { padding-top: 0; }
+    .actions { margin-left: 0; width: 100%; }
+    .window { margin-left: 0; width: 100%; }
+    th, td { padding: 8px 10px; }
+    .bar-cell { display: none; }
+    /* 下拉菜单挂到控件卡片上，整行展开，避免按钮靠边时溢出屏幕 */
+    .controls { position: relative; }
+    .dd { position: static; }
+    .dd-menu { left: 10px; right: 10px; top: 100%; margin-top: -4px; min-width: 0; max-width: none; }
+  }
+  @media (max-width: 560px) {
+    .seg { flex-wrap: wrap; }               /* 窄屏分段控件折行，别撑宽页面 */
+    .seg button { padding: 4px 8px; }
+    .num.up, .num.down { display: none; }   /* 窄屏只留合计 */
+  }
 </style>
 </head>
 <body>
-<h1>Clash 流量监控</h1>
-<div class="sub">设备 → 订阅 → 维度，逐层下钻；数据来自 mihomo <code>/connections</code>，分钟级聚合</div>
+<div class="wrap">
 
-<div class="bar">
-  <span>时间范围</span>
-  <button data-h="1">1 小时</button>
-  <button data-h="6">6 小时</button>
-  <button data-h="24" class="on">24 小时</button>
-  <button data-h="72">3 天</button>
-  <button data-h="168">7 天</button>
-  <button data-h="720">30 天</button>
+  <header>
+    <div>
+      <h1>Clash 流量监控</h1>
+      <div class="sub">mihomo <code>/connections</code> · 按分钟聚合 · 设备 / 订阅 先过滤，表格按维度聚合</div>
+    </div>
+    <div class="status"><span class="dot"></span><span id="s-updated">加载中…</span></div>
+  </header>
+
+  <section class="controls">
+    <div class="ctl">
+      <span class="ctl-label">时间范围</span>
+      <div class="seg">
+        <button data-h="1">1 小时</button>
+        <button data-h="6">6 小时</button>
+        <button data-h="24" class="on">24 小时</button>
+        <button data-h="72">3 天</button>
+        <button data-h="168">7 天</button>
+        <button data-h="720">30 天</button>
+      </div>
+    </div>
+    <div class="ctl">
+      <span class="ctl-label">设备</span>
+      <div class="dd">
+        <button class="dd-btn" id="devbtn" aria-haspopup="true" aria-expanded="false">
+          <b id="devlabel">全部</b><span class="caret"></span>
+        </button>
+        <div class="dd-menu" id="devmenu" hidden></div>
+      </div>
+    </div>
+    <div class="ctl">
+      <span class="ctl-label">订阅</span>
+      <div class="dd">
+        <button class="dd-btn" id="subbtn" aria-haspopup="true" aria-expanded="false">
+          <b id="sublabel">全部</b><span class="caret"></span>
+        </button>
+        <div class="dd-menu" id="submenu" hidden></div>
+      </div>
+    </div>
+    <div class="ctl">
+      <span class="ctl-label">维度</span>
+      <div class="seg">
+        <button data-d="proc" class="on">进程</button>
+        <button data-d="host">域名</button>
+        <button data-d="rule">规则</button>
+        <button data-d="chain">节点</button>
+        <button data-d="ip">IP</button>
+        <button data-d="day">按天</button>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="noproxy" class="toggle on" title="关闭后会把 DIRECT 直连流量也算进来">仅看代理流量</button>
+    </div>
+  </section>
+
+  <nav class="crumb" id="crumb" hidden></nav>
+
+  <section class="stats">
+    <div class="stat"><span>上传</span><b id="s-up">-</b></div>
+    <div class="stat"><span>下载</span><b id="s-down">-</b></div>
+    <div class="stat total"><span>合计</span><b id="s-total">-</b></div>
+    <span class="note" id="s-note"></span>
+    <span class="window" id="s-window"></span>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>按 <span id="col-name">进程</span> 查看</h2>
+      <span class="hint" id="drill-hint"></span>
+      <button id="export" class="ghost">导出 CSV</button>
+    </div>
+    <table>
+      <thead><tr>
+        <th class="idx">#</th>
+        <th>名称</th>
+        <th class="num up">上传</th>
+        <th class="num down">下载</th>
+        <th class="num">合计</th>
+        <th class="bar-cell" title="条形按最大项缩放，百分比为占合计的比例">占比</th>
+      </tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </section>
+
 </div>
-
-<div class="bar">
-  <span>维度</span>
-  <button data-d="proc" class="on">进程</button>
-  <button data-d="host">域名</button>
-  <button data-d="rule">规则</button>
-  <button data-d="chain">节点</button>
-  <button data-d="ip">IP</button>
-  <button data-d="day">按天</button>
-  <button id="noproxy" class="on spacer" title="关闭后会把 DIRECT 直连流量也算进来">仅看代理流量</button>
-  <button id="export">导出 CSV</button>
-</div>
-
-<div class="crumb" id="crumb"></div>
-
-<div class="stats">
-  <span>上传 <b id="s-up">-</b></span>
-  <span>下载 <b id="s-down">-</b></span>
-  <span>合计 <b id="s-total">-</b></span>
-  <span id="s-note" class="err"></span>
-  <span id="s-updated" class="spacer"></span>
-</div>
-
-<table>
-  <thead><tr>
-    <th>#</th><th id="col-name">名称</th><th class="num">上传</th><th class="num">下载</th><th class="num">合计</th>
-    <th class="bar-cell" style="width:24%">占比</th>
-  </tr></thead>
-  <tbody id="rows"><tr><td colspan="6">加载中…</td></tr></tbody>
-</table>
 
 <script>
-const DIM_NAMES = { device: '设备', sub: '订阅', proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期' };
+const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期' };
 const HOUR_CHOICES = [1, 6, 24, 72, 168, 720];
 const HOUR_LABELS = { 1: '1 小时', 6: '6 小时', 24: '24 小时', 72: '3 天', 168: '7 天', 720: '30 天' };
 const DAY_MS = 86400000;
 let hours = 24;
-let picked = 'proc';        // 维度切换：进程/域名/... 或按天(day)
+let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天
+let selDevices = [];        // 设备多选，空 = 全部
+let selSub = '';            // 订阅单选，空 = 全部
+let devPinned = false;      // URL 里明确指定过设备（含“全部”），不再套默认值
+let subPinned = false;
 let excludeDirect = true;
-let trail = [];             // [{dim, value}] 逐层过滤
+let trail = [];             // 维度内下钻 [{dim, value}]
 
 const $ = id => document.getElementById(id);
 // 按天视图（含点进某一天）按整天算，其它维度仍是滚动小时窗口
@@ -114,8 +298,13 @@ function readState() {
   }
   if (p.has('dim') && DIM_NAMES[p.get('dim')]) picked = p.get('dim');
   if (p.has('noproxy')) excludeDirect = p.get('noproxy') !== '0';
+  const devs = p.getAll('f_device').filter(Boolean);
+  selDevices = devs;
+  devPinned = devs.length > 0 || p.get('dev') === 'all';
+  selSub = p.get('f_sub') || '';
+  subPinned = !!selSub || p.get('sub') === 'all';
   if (p.has('path')) {
-    // 形如 path=device,sub&f_device=LAPTOP-CJQ&f_sub=trojanflare
+    // 形如 path=proc,host&f_proc=xx.exe&f_host=api.example.com
     const dims = (p.get('path') || '').split(',').filter(d => DIM_NAMES[d]);
     trail = dims
       .map(d => ({ dim: d, value: p.get('f_' + d) || '' }))
@@ -129,6 +318,9 @@ function writeState() {
   p.set('h', String(hours));
   p.set('dim', picked);
   p.set('noproxy', excludeDirect ? '1' : '0');
+  if (selDevices.length) selDevices.forEach(d => p.append('f_device', d));
+  else p.set('dev', 'all');                       // 显式“全部”，刷新后不再套默认设备
+  if (selSub) p.set('f_sub', selSub); else p.set('sub', 'all');
   if (trail.length) {
     p.set('path', trail.map(t => t.dim).join(','));
     trail.forEach(t => p.set('f_' + t.dim, t.value));
@@ -146,22 +338,43 @@ function applyUI() {
   });
   document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x.dataset.d === picked));
   $('noproxy').classList.toggle('on', excludeDirect);
+
+  const dev = selDevices.length === 0 ? '全部'
+    : selDevices.length === 1 ? selDevices[0]
+    : `${selDevices.length} 台`;
+  $('devlabel').textContent = dev;
+  $('devbtn').title = selDevices.join(', ') || '全部设备';
+  $('devbtn').classList.toggle('on', selDevices.length > 0);
+  $('sublabel').textContent = selSub || '全部';
+  $('subbtn').title = selSub || '全部订阅';
+  $('subbtn').classList.toggle('on', !!selSub);
 }
 
-// 当前层展示什么维度：设备 → 订阅 → 选中的维度 → 域名/进程；按天模式直接按天
+// 当前层展示什么维度：顶层就是选中的维度，点行再交叉下钻一层
 function currentDim() {
   if (picked === 'day') return 'day';
   const last = trail[trail.length - 1];
-  if (!last) return 'device';
-  if (last.dim === 'device') return 'sub';
-  if (last.dim === 'sub') return picked;
-  if (last.dim === 'day') return picked;      // 点进某一天，按当前维度看明细(默认已被切成 host)
-  return picked === 'host' ? 'proc' : 'host';
+  if (!last) return picked;
+  if (last.dim === 'day') return picked;      // 某天的明细，按当前维度
+  if (last.dim === 'host') return 'proc';
+  return 'host';
 }
 const canDrill = () => trail.length < 3;
 
-function filtersQS() {
-  return trail.map(t => `&f_${t.dim}=${encodeURIComponent(t.value)}`).join('');
+// skip: 取下拉选项时不要把当前维度自己的过滤带上
+function filtersQS(skip) {
+  const parts = [];
+  if (skip !== 'device') selDevices.forEach(d => parts.push('f_device=' + encodeURIComponent(d)));
+  if (skip !== 'sub' && selSub) parts.push('f_sub=' + encodeURIComponent(selSub));
+  trail.forEach(t => parts.push(`f_${t.dim}=${encodeURIComponent(t.value)}`));
+  return parts.map(s => '&' + s).join('');
+}
+
+function applyFilters() {
+  applyUI();
+  writeState();
+  renderCrumb();
+  load();
 }
 
 function fmt(b) {
@@ -176,28 +389,100 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function fmtTime(ts) {
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// ---- 设备 / 订阅 下拉 ----
+let openMenu = null;
+
+function closeMenus() {
+  $('devmenu').hidden = true;
+  $('submenu').hidden = true;
+  $('devbtn').setAttribute('aria-expanded', 'false');
+  $('subbtn').setAttribute('aria-expanded', 'false');
+  openMenu = null;
+}
+
+async function loadOptions(dim) {
+  const r = range();
+  const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=100`
+    + (excludeDirect ? '&exclude_direct=1' : '') + filtersQS(dim);
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  return (await resp.json()).items;
+}
+
+async function toggleDevMenu() {
+  if (openMenu === 'device') { closeMenus(); return; }
+  closeMenus();
+  openMenu = 'device';
+  const menu = $('devmenu');
+  menu.hidden = false;
+  $('devbtn').setAttribute('aria-expanded', 'true');
+  menu.innerHTML = '<div class="dd-empty">加载中…</div>';
+  let items = [];
+  try { items = await loadOptions('device'); } catch (e) { menu.innerHTML = `<div class="dd-empty">${escapeHtml(e.message)}</div>`; return; }
+  const known = items.map(i => i.label);
+  selDevices.forEach(d => { if (!known.includes(d)) items.unshift({ label: d, total: 0 }); }); // 已选但本区间没流量的也列出来
+  menu.innerHTML = `
+    <button class="dd-item${selDevices.length ? '' : ' on'}" data-clear="1"><span class="tick">${selDevices.length ? '' : '✓'}</span><span class="name">全部设备</span></button>
+    <div class="dd-sep"></div>` +
+    items.map(it => `<label class="dd-item"><input type="checkbox" value="${escapeHtml(it.label)}"${selDevices.includes(it.label) ? ' checked' : ''}><span class="name">${escapeHtml(it.label)}</span><span class="val">${fmt(it.total)}</span></label>`).join('');
+  menu.querySelector('[data-clear]').onclick = () => { selDevices = []; applyFilters(); closeMenus(); };
+  menu.querySelectorAll('input[type=checkbox]').forEach(cb => cb.onchange = () => {
+    selDevices = [...menu.querySelectorAll('input[type=checkbox]:checked')].map(x => x.value);
+    applyFilters();
+  });
+  if (items.length) return;
+  menu.innerHTML += '<div class="dd-empty">这段时间没有设备数据</div>';
+}
+
+async function toggleSubMenu() {
+  if (openMenu === 'sub') { closeMenus(); return; }
+  closeMenus();
+  openMenu = 'sub';
+  const menu = $('submenu');
+  menu.hidden = false;
+  $('subbtn').setAttribute('aria-expanded', 'true');
+  menu.innerHTML = '<div class="dd-empty">加载中…</div>';
+  let items = [];
+  try { items = await loadOptions('sub'); } catch (e) { menu.innerHTML = `<div class="dd-empty">${escapeHtml(e.message)}</div>`; return; }
+  const known = items.map(i => i.label);
+  if (selSub && !known.includes(selSub)) items.unshift({ label: selSub, total: 0 });
+  const row = (val, name, valText) => `<button class="dd-item${selSub === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
+      <span class="tick">${selSub === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}</span><span class="val">${valText}</span></button>`;
+  menu.innerHTML = row('', '全部订阅', '') + '<div class="dd-sep"></div>' +
+    items.map(it => row(it.label, it.label, fmt(it.total))).join('');
+  menu.querySelectorAll('[data-val]').forEach(b => b.onclick = () => {
+    selSub = b.dataset.val;
+    applyFilters();
+    closeMenus();
+  });
+}
+
+$('devbtn').onclick = e => { e.stopPropagation(); toggleDevMenu(); };
+$('subbtn').onclick = e => { e.stopPropagation(); toggleSubMenu(); };
+document.addEventListener('click', e => { if (!e.target.closest('.dd')) closeMenus(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus(); });
+
+// ---- 控件 ----
 document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
   hours = +b.dataset.h;
-  applyUI();
-  writeState();
-  load();
+  applyFilters();
 });
 
 document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
   picked = b.dataset.d;
   if (picked === 'day' && hours < 24) hours = 24;  // 按天最小窗口是「今天」
-  if (trail.length > 2) trail = trail.slice(0, 2);
-  applyUI();
-  writeState();
-  renderCrumb();
-  load();
+  applyFilters();
 });
 
 $('noproxy').onclick = () => {
   excludeDirect = !excludeDirect;
-  $('noproxy').classList.toggle('on', excludeDirect);
-  writeState();
-  load();
+  applyFilters();
 };
 
 $('export').onclick = () => {
@@ -208,22 +493,15 @@ $('export').onclick = () => {
 };
 
 function renderCrumb() {
-  const dim = currentDim();
-  const parts = [`<a data-level="-1">全部设备</a>`];
-  trail.forEach((t, i) => {
-    parts.push('<span class="sep">›</span>');
-    parts.push(`<a data-level="${i}" title="移除这个过滤，回到上一层">${DIM_NAMES[t.dim]} <code>${escapeHtml(t.value)}</code> ✕</a>`);
-  });
-  parts.push('<span class="sep">›</span>');
-  parts.push(`<b>${DIM_NAMES[dim]}</b>`);
-  $('crumb').innerHTML = parts.join(' ');
-
-  $('crumb').querySelectorAll('a[data-level]').forEach(a => a.onclick = () => {
-    const lv = +a.dataset.level;      // -1 = 回到设备列表
-    trail = lv < 0 ? [] : trail.slice(0, lv);
-    writeState();
-    renderCrumb();
-    load();
+  const nav = $('crumb');
+  if (!trail.length) { nav.hidden = true; nav.innerHTML = ''; return; }
+  nav.hidden = false;
+  nav.innerHTML = trail.map((t, i) =>
+    `<a data-level="${i}" title="移除这个下钻，回到上一层">${DIM_NAMES[t.dim]} <b>${escapeHtml(t.value)}</b> <span class="x">✕</span></a>`
+  ).join('<span class="sep">›</span>');
+  nav.querySelectorAll('a[data-level]').forEach(a => a.onclick = () => {
+    trail = trail.slice(0, +a.dataset.level);   // 移除该项及其之后的下钻
+    applyFilters();
   });
 }
 
@@ -234,6 +512,8 @@ async function load() {
     + (excludeDirect ? '&exclude_direct=1' : '') + filtersQS();
 
   $('col-name').textContent = DIM_NAMES[dim];
+  $('s-window').textContent = `${fmtTime(r.start)} → ${fmtTime(r.end)}`;
+  $('drill-hint').textContent = canDrill() ? '点击行下钻' : '';
 
   try {
     const resp = await fetch(url);
@@ -248,39 +528,50 @@ async function load() {
     $('s-updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
 
     const tb = $('rows');
-    if (!d.items.length) { tb.innerHTML = '<tr><td colspan="6">这段时间没有数据</td></tr>'; return; }
-    tb.innerHTML = d.items.map((it, i) => `
+    if (!d.items.length) { tb.innerHTML = '<tr><td colspan="6" class="empty">这段时间没有数据</td></tr>'; return; }
+    tb.innerHTML = d.items.map((it, i) => {
+      const bar = (it.total / max * 100).toFixed(1);
+      const pct = d.total > 0 ? (it.total / d.total * 100).toFixed(1) : '0.0';
+      return `
       <tr class="row${canDrill() ? '' : ' leaf'}" data-label="${escapeHtml(it.label)}">
-        <td>${i + 1}</td>
-        <td>${escapeHtml(it.label)}</td>
-        <td class="num">${fmt(it.upload)}</td>
-        <td class="num">${fmt(it.download)}</td>
-        <td class="num">${fmt(it.total)}</td>
-        <td class="bar-cell"><div class="bar-fill" style="width:${(it.total / max * 100).toFixed(1)}%"></div></td>
-      </tr>`).join('');
+        <td class="idx">${i + 1}</td>
+        <td class="label" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</td>
+        <td class="num up">${fmt(it.upload)}</td>
+        <td class="num down">${fmt(it.download)}</td>
+        <td class="num total">${fmt(it.total)}</td>
+        <td class="bar-cell"><div class="bar-inner"><div class="bar"><i style="width:${bar}%"></i></div><span class="pct">${pct}%</span></div></td>
+      </tr>`;
+    }).join('');
 
     tb.querySelectorAll('tr.row').forEach(tr => tr.onclick = () => {
       if (!canDrill()) return;
       trail.push({ dim, value: tr.dataset.label });
-      if (dim === 'day') {        // 点进某一天：换成看当天的域名
-        picked = 'host';
-        applyUI();
-      }
-      writeState();
-      renderCrumb();
-      load();
+      if (dim === 'day') picked = 'host';   // 点进某一天：换成看当天的域名
+      applyFilters();
     });
   } catch (e) {
-    $('rows').innerHTML = `<tr><td colspan="6" class="err">请求失败：${e.message}</td></tr>`;
+    $('rows').innerHTML = `<tr><td colspan="6" class="error">请求失败：${escapeHtml(e.message)}</td></tr>`;
   }
 }
 
+// 默认选中本机设备与当前订阅；URL 里明确指定过（含“全部”）就不再套默认值
+async function applyDefaults() {
+  if (devPinned && subPinned) return;
+  try {
+    const h = await (await fetch('/api/health')).json();
+    if (!devPinned && h.device) selDevices = [h.device];
+    if (!subPinned && h.sub) selSub = h.sub;
+  } catch (e) { /* 取不到就保持“全部” */ }
+}
+
 readState();
-writeState();
-applyUI();
-renderCrumb();
-load();
-setInterval(load, 5000);
+applyDefaults().then(() => {
+  writeState();
+  applyUI();
+  renderCrumb();
+  load();
+  setInterval(load, 5000);
+});
 </script>
 </body>
 </html>

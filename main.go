@@ -375,10 +375,20 @@ func dayExpr() string {
 	return fmt.Sprintf("CAST(CAST(DATE_ADD('1970-01-01', INTERVAL FLOOR((ts + %d) / 86400) DAY) AS DATE) AS CHAR)", off)
 }
 
-// filter narrows a query to one dimension value, e.g. device = "LAPTOP-CJQ".
+// filter narrows a query to one dimension, e.g. device IN ("LAPTOP-CJQ","PC").
 type filter struct {
-	Dim string
-	Val string
+	Dim  string
+	Vals []string
+}
+
+// inExpr builds "col IN (?,?,?)" and appends the values to args.
+func inExpr(col string, vals []string, args *[]any) string {
+	ph := make([]string, len(vals))
+	for i, v := range vals {
+		ph[i] = "?"
+		*args = append(*args, v)
+	}
+	return col + " IN (" + strings.Join(ph, ",") + ")"
 }
 
 func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
@@ -394,17 +404,18 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, fro
 		where = append(where, "chain <> 'DIRECT'")
 	}
 	for _, f := range filters {
+		if len(f.Vals) == 0 {
+			continue
+		}
 		if f.Dim == dimDay {
-			where = append(where, dayExpr()+" = ?")
-			args = append(args, f.Val)
+			where = append(where, inExpr(dayExpr(), f.Vals, &args))
 			continue
 		}
 		fc, ok := columnOf[f.Dim]
 		if !ok {
 			continue
 		}
-		where = append(where, fc+" = ?")
-		args = append(args, f.Val)
+		where = append(where, inExpr(fc, f.Vals, &args))
 	}
 	cond := strings.Join(where, " AND ")
 
@@ -484,7 +495,18 @@ func labelOf(r row, dim string) string {
 
 func matchFilters(r row, filters []filter) bool {
 	for _, f := range filters {
-		if labelOf(r, f.Dim) != f.Val {
+		if len(f.Vals) == 0 {
+			continue
+		}
+		v := labelOf(r, f.Dim)
+		hit := false
+		for _, want := range f.Vals {
+			if v == want {
+				hit = true
+				break
+			}
+		}
+		if !hit {
 			return false
 		}
 	}
@@ -796,7 +818,7 @@ func main() {
 		secondary := dimOrDefault(q.Get("secondary"))
 		exclude := isTrue(q.Get("exclude_direct"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		filters := append(parseFilters(q), filter{Dim: primary, Val: value})
+		filters := append(parseFilters(q), filter{Dim: primary, Vals: []string{value}})
 		res := queryFn(secondary, filters, exclude, from, to, limit)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "primary": primary, "value": value,
@@ -815,7 +837,7 @@ func main() {
 		exclude := isTrue(q.Get("exclude_direct"))
 		filters := parseFilters(q)
 		if primary != "" && value != "" {
-			filters = append(filters, filter{Dim: primary, Val: value})
+			filters = append(filters, filter{Dim: primary, Vals: []string{value}})
 		}
 		res := queryFn(dim, filters, exclude, from, to, 0)
 
@@ -855,13 +877,20 @@ func parseRange(q map[string][]string) (from, to int64) {
 	return
 }
 
-// parseFilters reads f_device / f_sub / f_proc / ... query params.
+// parseFilters reads f_device / f_sub / f_proc / ... query params. The same dim
+// may repeat (f_device=a&f_device=b) and becomes one OR-ed filter.
 func parseFilters(q map[string][]string) []filter {
 	dims := []string{"device", "sub", "proc", "host", "rule", "chain", "ip", dimDay}
 	out := make([]filter, 0, len(dims))
 	for _, d := range dims {
-		if v := q["f_"+d]; len(v) > 0 && v[0] != "" {
-			out = append(out, filter{Dim: d, Val: v[0]})
+		vals := make([]string, 0, len(q["f_"+d]))
+		for _, v := range q["f_"+d] {
+			if v != "" {
+				vals = append(vals, v)
+			}
+		}
+		if len(vals) > 0 {
+			out = append(out, filter{Dim: d, Vals: vals})
 		}
 	}
 	return out
