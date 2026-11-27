@@ -1,0 +1,115 @@
+# clash-proc-monitor
+
+按**进程**维度看 Clash / mihomo 的流量消耗。
+
+现有工具（如 [zhf883680/clash-traffic-monitor](https://github.com/zhf883680/clash-traffic-monitor)）大多按域名、IP、节点、规则聚合，恰好缺了「到底是哪个程序在吃流量」。本项目就是补这个缺口：直接读 mihomo 的 `/connections`，把每条连接归到发起它的进程上。
+
+```
+进程             上传        下载        合计
+opencode.exe    6.89 MB     1.65 MB     8.55 MB
+msedge.exe      341.4 KB    406.6 KB    748.0 KB
+Telegram.exe    6.3 KB      35.9 KB     42.2 KB
+```
+
+## 特性
+
+- **进程维度**：直接显示 `opencode.exe` / `msedge.exe` 这类进程名，而不是一串域名
+- **多维度切换**：进程 / 域名 / 规则 / 节点 / IP
+- **零依赖**：只用 Go 标准库，`go build` 出单个 exe（约 9 MB），不需要 CGO、不需要数据库
+- **内嵌 Web UI**：单页，起服务后浏览器直接看
+- **增量聚合**：按连接 id 记录上次计数，只累加增量，连接关闭后不会重复计算
+- **分钟级落盘**：JSONL 按天存，内存保留最近 48 小时
+
+## 前置条件
+
+mihomo 必须能返回进程名，也就是要开启 `find-process-mode`。在 Clash Verge 里编辑**全局扩展配置 / Merge**（`profiles/Merge.yaml`），加一行：
+
+```yaml
+find-process-mode: always
+```
+
+然后**重启 Clash Verge**（只存文件不重启不生效），并开启外部控制器：
+
+```yaml
+# verge.yaml
+enable_external_controller: true
+```
+
+> 验证：`curl -H "Authorization: Bearer <secret>" http://127.0.0.1:9097/connections`，看 `metadata.process` 是否有值。
+
+## 快速开始
+
+```bash
+git clone https://github.com/cjq02/clash-proc-monitor.git
+cd clash-proc-monitor
+go build -o clash-proc-monitor.exe .
+```
+
+运行（Windows PowerShell）：
+
+```powershell
+# 简单方式：密钥放环境变量
+$env:MIHOMO_SECRET = "你的secret"
+.\clash-proc-monitor.exe
+
+# 或者全部走参数
+.\clash-proc-monitor.exe -mihomo http://127.0.0.1:9097 -secret "你的secret" -listen 127.0.0.1:18081
+```
+
+打开 <http://127.0.0.1:18081/>。
+
+## 参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `-listen` | `127.0.0.1:18081` | Web 面板监听地址 |
+| `-mihomo` | `http://127.0.0.1:9097` | mihomo 外部控制器地址 |
+| `-secret` | `$MIHOMO_SECRET` | Bearer Token |
+| `-interval` | `3s` | 轮询间隔 |
+| `-flush` | `1m` | 落盘间隔 |
+| `-retain` | `48h` | 内存保留时长（查询范围上限） |
+| `-data` | `data` | JSONL 数据目录 |
+
+## HTTP API
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/health` | 存活检查 |
+| `GET /api/aggregate?start=&end=&dimension=&limit=` | 聚合结果 |
+
+- `start` / `end`：Unix 时间戳，秒或毫秒都支持（毫秒会自动折算）
+- `dimension`：`proc` / `host` / `rule` / `chain` / `ip`
+- 返回：`{upload, download, total, items:[{label, upload, download, total, minutes}]}`
+
+## 数据文件
+
+```
+data/2026-11-27.jsonl
+```
+
+每行一个分钟级桶：
+
+```json
+{"t":1795767060,"proc":"msedge.exe","host":"api.binance.com","rule":"match","chain":"节点","ip":"1.2.3.4","up":1024,"down":20480}
+```
+
+注意：**查询只走内存**，所以能查的范围是 `-retain`（默认 48 小时）。JSONL 仅用于留档，重启后不会自动回填内存。
+
+## 实现要点
+
+1. 每 `-interval` 拉一次 `/connections`，按连接 id 记 `upload/download` 的上次值，只累加增量
+2. 负增量（计数器重置）按 0 处理，避免数据被拉低
+3. 聚合键：`分钟 + 进程 + 域名 + 规则 + 节点 + IP`
+4. 每 `-flush` 把当前所有桶追加写入 `data/YYYY-MM-DD.jsonl`，并清理超过 `-retain` 的桶
+5. `process` 为空时归到 `unknown`（常见于内核 UDP、系统服务发起的连接）
+
+## 已知限制
+
+- 进程名依赖 mihomo 的 `find-process-mode`，关闭时全是 `unknown`
+- 查询范围受内存窗口限制（默认 48 小时）
+- 每轮轮询之间的字节会漏计（连接在两次轮询之间关闭时），长连接基本无损耗
+- 只统计**走代理**的连接，DIRECT 的流量不在 mihomo 的 `/connections` 里
+
+## License
+
+MIT

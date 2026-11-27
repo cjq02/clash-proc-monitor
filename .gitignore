@@ -1,0 +1,7 @@
+# build output
+/clash-proc-monitor.exe
+/clash-proc-monitor
+
+# runtime data
+/data/
+*.log
