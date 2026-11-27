@@ -83,6 +83,7 @@
 
 <script>
 const DIM_NAMES = { device: '设备', sub: '订阅', proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP' };
+const HOUR_CHOICES = [1, 6, 24, 72, 168];
 let hours = 24;
 let picked = 'proc';        // 第三层用哪个维度
 let excludeDirect = true;
@@ -90,6 +91,38 @@ let trail = [];             // [{dim, value}] 逐层过滤
 
 const $ = id => document.getElementById(id);
 const range = () => { const end = Date.now(); return { start: end - hours * 3600 * 1000, end }; };
+
+// ---- URL state ----
+function readState() {
+  const p = new URLSearchParams(location.search);
+  if (p.has('h')) {
+    const h = +p.get('h');
+    if (HOUR_CHOICES.includes(h)) hours = h;
+  }
+  if (p.has('dim') && DIM_NAMES[p.get('dim')]) picked = p.get('dim');
+  if (p.has('noproxy')) excludeDirect = p.get('noproxy') !== '0';
+  if (p.has('path')) {
+    try {
+      const arr = JSON.parse(p.get('path'));
+      if (Array.isArray(arr)) trail = arr.filter(t => t && DIM_NAMES[t.dim] && typeof t.value === 'string');
+    } catch (e) { /* ignore bad path */ }
+  }
+}
+
+function writeState() {
+  const p = new URLSearchParams();
+  p.set('h', String(hours));
+  p.set('dim', picked);
+  p.set('noproxy', excludeDirect ? '1' : '0');
+  if (trail.length) p.set('path', JSON.stringify(trail));
+  history.replaceState(null, '', location.pathname + '?' + p.toString());
+}
+
+function applyUI() {
+  document.querySelectorAll('[data-h]').forEach(x => x.classList.toggle('on', +x.dataset.h === hours));
+  document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x.dataset.d === picked));
+  $('noproxy').classList.toggle('on', excludeDirect);
+}
 
 // 当前层展示什么维度：设备 → 订阅 → 选中的维度 → 域名(再下钻一层)
 function currentDim() {
@@ -119,6 +152,7 @@ function escapeHtml(s) {
 document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
   hours = +b.dataset.h;
   document.querySelectorAll('[data-h]').forEach(x => x.classList.toggle('on', x === b));
+  writeState();
   load();
 });
 
@@ -126,6 +160,7 @@ document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
   picked = b.dataset.d;
   document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x === b));
   if (trail.length > 2) trail = trail.slice(0, 2);
+  writeState();
   renderCrumb();
   load();
 });
@@ -133,6 +168,7 @@ document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
 $('noproxy').onclick = () => {
   excludeDirect = !excludeDirect;
   $('noproxy').classList.toggle('on', excludeDirect);
+  writeState();
   load();
 };
 
@@ -158,6 +194,7 @@ function renderCrumb() {
   $('crumb').querySelectorAll('a[data-level]').forEach(a => a.onclick = () => {
     const lv = +a.dataset.level;      // -1 = 回到设备列表
     trail = lv < 0 ? [] : trail.slice(0, lv + 1);
+    writeState();
     renderCrumb();
     load();
   });
@@ -197,6 +234,7 @@ async function load() {
     tb.querySelectorAll('tr.row').forEach(tr => tr.onclick = () => {
       if (!canDrill()) return;
       trail.push({ dim, value: tr.dataset.label });
+      writeState();
       renderCrumb();
       load();
     });
@@ -205,6 +243,9 @@ async function load() {
   }
 }
 
+readState();
+writeState();
+applyUI();
 renderCrumb();
 load();
 setInterval(load, 5000);
