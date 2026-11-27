@@ -102,10 +102,11 @@ function readState() {
   if (p.has('dim') && DIM_NAMES[p.get('dim')]) picked = p.get('dim');
   if (p.has('noproxy')) excludeDirect = p.get('noproxy') !== '0';
   if (p.has('path')) {
-    try {
-      const arr = JSON.parse(p.get('path'));
-      if (Array.isArray(arr)) trail = arr.filter(t => t && DIM_NAMES[t.dim] && typeof t.value === 'string');
-    } catch (e) { /* ignore bad path */ }
+    // 形如 path=device,sub&f_device=LAPTOP-CJQ&f_sub=trojanflare
+    const dims = (p.get('path') || '').split(',').filter(d => DIM_NAMES[d]);
+    trail = dims
+      .map(d => ({ dim: d, value: p.get('f_' + d) || '' }))
+      .filter(t => t.value !== '');
   }
 }
 
@@ -114,7 +115,10 @@ function writeState() {
   p.set('h', String(hours));
   p.set('dim', picked);
   p.set('noproxy', excludeDirect ? '1' : '0');
-  if (trail.length) p.set('path', JSON.stringify(trail));
+  if (trail.length) {
+    p.set('path', trail.map(t => t.dim).join(','));
+    trail.forEach(t => p.set('f_' + t.dim, t.value));
+  }
   history.replaceState(null, '', location.pathname + '?' + p.toString());
 }
 
