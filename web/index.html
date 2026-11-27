@@ -95,7 +95,6 @@
   .dd-item .val { color: var(--dim); font-variant-numeric: tabular-nums; }
   .dd-item .tick { width: 10px; color: #7fb2ff; flex: none; }
   .dd-item.on { color: var(--text); }
-  input[type=checkbox] { accent-color: var(--accent); margin: 0; flex: none; }
   .dd-sep { height: 1px; background: var(--line-soft); margin: 5px 4px; }
   .dd-empty { padding: 12px 8px; color: var(--dim); font-size: 12px; text-align: center; }
 
@@ -274,7 +273,7 @@ const HOUR_LABELS = { 1: '1 小时', 6: '6 小时', 24: '24 小时', 72: '3 天'
 const DAY_MS = 86400000;
 let hours = 24;
 let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天
-let selDevices = [];        // 设备多选，空 = 全部
+let selDevice = '';         // 设备单选，空 = 全部
 let selSub = '';            // 订阅单选，空 = 全部
 let devPinned = false;      // URL 里明确指定过设备（含“全部”），不再套默认值
 let subPinned = false;
@@ -305,7 +304,7 @@ function readState() {
   if (p.has('noproxy')) excludeDirect = p.get('noproxy') !== '0';
   weighted = p.get('weighted') === '1';
   const devs = p.getAll('f_device').filter(Boolean);
-  selDevices = devs;
+  selDevice = devs[0] || '';                                  // 单选；老链接带多个就只认第一个
   devPinned = devs.length > 0 || p.get('dev') === 'all';
   selSub = p.get('f_sub') || '';
   subPinned = !!selSub || p.get('sub') === 'all';
@@ -325,7 +324,7 @@ function writeState() {
   p.set('dim', picked);
   p.set('noproxy', excludeDirect ? '1' : '0');
   p.set('weighted', weighted ? '1' : '0');
-  if (selDevices.length) selDevices.forEach(d => p.append('f_device', d));
+  if (selDevice) p.set('f_device', selDevice);
   else p.set('dev', 'all');                       // 显式“全部”，刷新后不再套默认设备
   if (selSub) p.set('f_sub', selSub); else p.set('sub', 'all');
   if (trail.length) {
@@ -347,12 +346,9 @@ function applyUI() {
   $('noproxy').classList.toggle('on', excludeDirect);
   $('weighted').classList.toggle('on', weighted);
 
-  const dev = selDevices.length === 0 ? '全部'
-    : selDevices.length === 1 ? selDevices[0]
-    : `${selDevices.length} 台`;
-  $('devlabel').textContent = dev;
-  $('devbtn').title = selDevices.join(', ') || '全部设备';
-  $('devbtn').classList.toggle('on', selDevices.length > 0);
+  $('devlabel').textContent = selDevice || '全部';
+  $('devbtn').title = selDevice || '全部设备';
+  $('devbtn').classList.toggle('on', !!selDevice);
   $('sublabel').textContent = selSub || '全部';
   $('subbtn').title = selSub || '全部订阅';
   $('subbtn').classList.toggle('on', !!selSub);
@@ -374,7 +370,7 @@ const canDrill = () => trail.length < 3;
 // 否则两台机器用了不同 profile 名时，设备下拉会只剩自己那台。
 function filtersQS(skip) {
   const parts = [];
-  if (skip !== 'device') selDevices.forEach(d => parts.push('f_device=' + encodeURIComponent(d)));
+  if (skip !== 'device' && selDevice) parts.push('f_device=' + encodeURIComponent(selDevice));
   if (skip !== 'sub' && skip !== 'device' && selSub) parts.push('f_sub=' + encodeURIComponent(selSub));
   trail.forEach(t => parts.push(`f_${t.dim}=${encodeURIComponent(t.value)}`));
   return parts.map(s => '&' + s).join('');
@@ -436,15 +432,15 @@ async function toggleDevMenu() {
   let items = [];
   try { items = await loadOptions('device'); } catch (e) { menu.innerHTML = `<div class="dd-empty">${escapeHtml(e.message)}</div>`; return; }
   const known = items.map(i => i.label);
-  selDevices.forEach(d => { if (!known.includes(d)) items.unshift({ label: d, total: 0 }); }); // 已选但本区间没流量的也列出来
-  menu.innerHTML = `
-    <button class="dd-item${selDevices.length ? '' : ' on'}" data-clear="1"><span class="tick">${selDevices.length ? '' : '✓'}</span><span class="name">全部设备</span></button>
-    <div class="dd-sep"></div>` +
-    items.map(it => `<label class="dd-item"><input type="checkbox" value="${escapeHtml(it.label)}"${selDevices.includes(it.label) ? ' checked' : ''}><span class="name">${escapeHtml(it.label)}</span><span class="val">${fmt(it.total)}</span></label>`).join('');
-  menu.querySelector('[data-clear]').onclick = () => { selDevices = []; applyFilters(); closeMenus(); };
-  menu.querySelectorAll('input[type=checkbox]').forEach(cb => cb.onchange = () => {
-    selDevices = [...menu.querySelectorAll('input[type=checkbox]:checked')].map(x => x.value);
+  if (selDevice && !known.includes(selDevice)) items.unshift({ label: selDevice, total: 0 }); // 已选但本区间没流量的也列出来
+  const row = (val, name, valText) => `<button class="dd-item${selDevice === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
+      <span class="tick">${selDevice === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}</span><span class="val">${valText}</span></button>`;
+  menu.innerHTML = row('', '全部设备', '') + '<div class="dd-sep"></div>' +
+    items.map(it => row(it.label, it.label, fmt(it.total))).join('');
+  menu.querySelectorAll('[data-val]').forEach(b => b.onclick = () => {
+    selDevice = b.dataset.val;
     applyFilters();
+    closeMenus();
   });
   if (items.length) return;
   menu.innerHTML += '<div class="dd-empty">这段时间没有设备数据</div>';
@@ -575,7 +571,7 @@ async function applyDefaults() {
   if (devPinned && subPinned) return;
   try {
     const h = await (await fetch('/api/health')).json();
-    if (!devPinned && h.device) selDevices = [h.device];
+    if (!devPinned && h.device) selDevice = h.device;
     if (!subPinned && h.sub) selSub = h.sub;
   } catch (e) { /* 取不到就保持“全部” */ }
 }
