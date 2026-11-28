@@ -22,6 +22,7 @@
 | `mihomo` | 极简 HTTP 客户端（Bearer 认证） |
 | `main` | 参数解析、轮询 goroutine、落盘 goroutine、HTTP 路由 |
 | `web/index.html` | 内嵌面板（`//go:embed`） |
+| `web/favicon.ico` | 内嵌图标，7 个尺寸（16/24/32/48/64/128/256，PNG 压缩条目），`/favicon.ico` 带 1 天缓存 |
 
 ## 关键实现细节（改之前务必看）
 
