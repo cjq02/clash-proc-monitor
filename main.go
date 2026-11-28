@@ -28,7 +28,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 )
 
-//go:embed web/index.html
+//go:embed web/index.html web/favicon.ico
 var webFS embed.FS
 
 type metadata struct {
@@ -827,8 +827,14 @@ func main() {
 	}
 
 	index, _ := webFS.ReadFile("web/index.html")
+	icon, _ := webFS.ReadFile("web/favicon.ico")
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/x-icon")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Write(icon)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
