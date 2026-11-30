@@ -105,7 +105,10 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 **共用约定**
 
 - 存储：**远程 MySQL** `43.138.230.64:3306/clash_traffic`，表 `traffic_minute`（`schema.sql` 只在服务器上跑过一次，客户端不用建表）
-- 连库走 **SSH 隧道**（2026-11-30 起）：本机 `127.0.0.1:13360` → `cjq.tencent:3306`，DSN 里写 `tcp(127.0.0.1:13360)`。隧道脚本 `D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起（优先 `pwsh`，5.1 兜底），断线 5 秒重连。建计划任务需要管理员，所以走 Startup。**服务器 3306 目前仍对公网开放，B 机还在直连**，两台都切隧道后才能关
+- 连库走 **SSH 隧道**（2026-11-30 起，两台都走）：DSN 一律写 `tcp(127.0.0.1:<本地端口>)`，不再连公网 3306
+  - A 机：`127.0.0.1:13360` → `cjq.tencent:3306`，隧道脚本 `D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起（优先 `pwsh`，5.1 兜底），断线 5 秒重连。建计划任务需要管理员，所以走 Startup
+  - B 机：复用 `opencode-go-analysis` 那套**隧道管理器**（计划任务 `ssh-tunnels` 登录触发，脚本 `D:\Me\Git\opencode-go-analysis\deploy\ssh-tunnels.ps1`，配置 `%LOCALAPPDATA%\ssh-tunnels\tunnels.json`）。一个 `ssh -N` 进程带所有 `-L`：`127.0.0.1:3306:127.0.0.1:3306` 和 `127.0.0.1:13306:127.0.0.1:3306`（同一个 `cjq.tencent`）。日志 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log`，单主机 stderr 在 `err\`；改 `tunnels.json` 会自动重启该主机并接管同别名的残留 ssh
+  - 2026-11-30 实测 B 机直连公网 `43.138.230.64:3306` 握手直接 EOF（`packets.go:58 unexpected EOF` → `mysql: invalid connection`，进程 exit 1，监控从 11-28 起就停了），切到隧道后恢复。**两台都在隧道上，公网 3306 可以关了**
 - **每台机器一个 `-device`，必须唯一**，面板靠它分设备。改系统主机名**不会**自动改 `-device`——它写死在启动脚本里
 - 密码文件（明文，别进 git / 网盘）：MySQL 密码 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`，mihomo secret `D:\me\docs\clash-proc-monitor\mihomo_secret.txt`
 - `/api/health` 的 `storage` 必须是 `mysql`；是 `jsonl` 说明 `-mysql-dsn` 没传进去
@@ -139,8 +142,10 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
   - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
-- 启动参数：`-listen 127.0.0.1:18081 -mihomo http://127.0.0.1:9097 -device CJQ-HOME -sub-file %APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml -mysql-dsn "clash:<密码>@tcp(43.138.230.64:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"`
-- mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401）
+- 启动参数：`-listen 127.0.0.1:18081 -mihomo http://127.0.0.1:9097 -device CJQ-HOME -sub-file %APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml -mysql-dsn "clash:<密码>@tcp(127.0.0.1:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"`（`start-monitor.cmd` 里就是这条；**3306 是 ssh-tunnels 的本地转发端口**，不是公网）
+  - 2026-11-30 改：原来写的是 `tcp(43.138.230.64:3306)`，公网握手 EOF 后改成走隧道。MySQL 一挂 exe 会直接 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来
+  - 依赖顺序：`ssh-tunnels` 和 `clash-proc-monitor` 都在登录时触发、没延迟，监控可能比隧道先起来；任务失败会自动重启 3 次（间隔 1 分钟），一般第二轮就好。连续几天不对就查 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log`
+- mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401）。`start-monitor.cmd` 仍从 `D:\me\docs\traffic-monitor\secret.txt` 读（B 机这个目录还在，内容就是 `set-your-secret`）
 - Clash Verge 侧改动：`verge.yaml` 的 `enable_external_controller: true`、`profiles/Merge.yaml` 加 `find-process-mode: always`；两者的 `.bak_autostart_setup` 备份留在原目录
 
 ## 分流规则（大流量走直连）
@@ -155,12 +160,21 @@ A 机（CJQ-LAPTOP）当前对应关系：
 | trojanflare（当前） | `profiles/r8NQiTBofWqV.yaml` |
 | xsus | `profiles/rl8bGW8gdCgl.yaml` |
 
+B 机（CJQ-HOME）当前对应关系（2026-11-30 现读，**和 A 机完全不同**）：
+
+| 订阅 | uid | 文件 |
+|---|---|---|
+| trojanflare | `R5wbtyYIREJG` | `profiles/rlZcXK2ZXef7.yaml` |
+| xsus（当前） | `RcEHIoZKZnJJ` | `profiles/rNSv2XkE5S4q.yaml` |
+
 `prepend` 里现有：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` / `www.workbuddy.ai` / `w.hcaptcha.com` / `91.189.91.157:123` / `downloads.marketplace.jetbrains.com`（2026-11-30 加，Qoder 插件整包更新一次 318MB）。**以文件为准，别照抄这份列表到别的机器。**
 
+B 机 `prepend`（2026-11-30 从 A 同步了前 7 条，两份规则文件里一模一样）：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` / `downloads.marketplace.jetbrains.com`。实测 B 机 JetBrains CDN 直连 **~17 MB/s**（318MB 十几秒），和 A 机 0.2~0.6 MB/s 完全不是一个网络，**别把 A 的「直连很慢」结论套到 B**。
+
 - **怎么挑域名**：先用 mihomo 的 `/proxies/DIRECT/delay?url=https://<域名>/` 探直连可达性。实测 `binance.com`、`google.com`、`chatgpt.com`、`telegram`、`download.jetbrains.com` 直连不通，加进去只会更慢
-- **直连的代价**：本机直连 CF 下载 ~1.7 MB/s、上传 ~3.1 MB/s，走新加坡节点是 ~10 MB/s / ~7.2 MB/s。JetBrains 市场 CDN 直连只有 0.2~0.6 MB/s（318MB 约 9 分钟，走代理约 30 秒）。省额度但慢 2~6 倍，`opencode.ai`（占 80% 流量）是拿速度换额度
+- **直连的代价**：A 机直连 CF 下载 ~1.7 MB/s、上传 ~3.1 MB/s，走新加坡节点是 ~10 MB/s / ~7.2 MB/s。JetBrains 市场 CDN 直连只有 0.2~0.6 MB/s（318MB 约 9 分钟，走代理约 30 秒）。省额度但慢 2~6 倍，`opencode.ai`（占 80% 流量）是拿速度换额度
 - **怎么生效**：mihomo 以服务运行，运行时配置是 Clash Verge **启动时**生成的。改完 YAML 不会自动重载；`PUT /configs` 的 `path` 受 SAFE_PATHS 限制（只放行 `C:\ProgramData\clash-verge-service\users\<hash>\runtime`），塞整份 `payload` 热加载会重置分组选择。**正确做法：改文件 → 重启 `clash-verge.exe`**（断流几秒），详见手册第 4 步
-- **CJQ-HOME 待办（2026-11-30）**：B 机还没这套规则（至少 `downloads.marketplace.jetbrains.com` 要加），照 `docs/clash-direct-rules.md` 走一遍。注意 B 机的 profile uid / 规则扩展文件名和 A 机不同，必须现读；改完用 `/rules` + `/connections` 两层验证
+- **B 机 `delay` 探活会骗人**（2026-11-30 踩过）：`saasexch.co` / `vscode-cdn.net` 的裸域根本没有 A 记录，`/proxies/DIRECT/delay` 报 503，但通配子域（如 `test.vscode-cdn.net`）正常返回 404；`saasexch.com` 裸域证书是 `CN=*.saasexch.com`，**不匹配裸域**，`curl` 报 `SEC_E_WRONG_PRINCIPAL`，`-k` 跳过校验就是 404（CloudFront 的 `X-Cache: Error from cloudfront`）——这是站点自己的证书/解析问题，和直连规则无关，别据此删规则。真正要测的是实际在用的子域（`www.` / `api.`）
 
 ## 坑
 

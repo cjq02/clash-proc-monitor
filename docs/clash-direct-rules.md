@@ -46,6 +46,13 @@ trojanflare    uid=R4YVSd88lG4g    rules=r8NQiTBofWqV.yaml
 xsus           uid=Rgkrxen3wgsv    rules=rl8bGW8gdCgl.yaml
 ```
 
+B 机（CJQ-HOME）2026-11-30 现读，供对照：
+
+```
+trojanflare    uid=R5wbtyYIREJG    rules=rlZcXK2ZXef7.yaml
+xsus（当前）    uid=RcEHIoZKZnJJ    rules=rNSv2XkE5S4q.yaml
+```
+
 要点：
 
 - `current:` 是**现在生效**的订阅 uid；
@@ -68,6 +75,9 @@ foreach ($u in @('https://downloads.marketplace.jetbrains.com/','https://plugins
 ```
 
 A 机 2026-11-30 实测：`downloads.marketplace.jetbrains.com` 320 ms（可达，但只有 0.2–0.6 MB/s）；`download.jetbrains.com` 504（**别加**）。
+B 机同日实测：`downloads.marketplace.jetbrains.com` 337 ms，直连实测 **~17 MB/s**（318MB 十几秒）—— 同一域名两台机器速度差 30 倍，**必须在目标机器上测**。
+
+> `delay` 报 503 **不等于不可达**。B 机上 `saasexch.co` / `vscode-cdn.net` 的裸域没有 A 记录（通配子域正常，`test.vscode-cdn.net` 404）；`saasexch.com` 裸域证书是 `CN=*.saasexch.com`、不匹配裸域，`curl` 报 `SEC_E_WRONG_PRINCIPAL`，加 `-k` 就正常返回 404。要拿实际在用的子域（`www.` / `api.`）测，或直接 `curl -k -x http://127.0.0.1:<mixed> https://<域名>/` 看 `http_code`。
 
 `delay` 只证明「连得上」，不保证快。**大文件域名加完要按第 5 步的实测速率决定要不要留。**
 
