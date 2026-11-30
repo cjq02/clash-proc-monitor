@@ -100,6 +100,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 **共用约定**
 
 - 存储：**远程 MySQL** `43.138.230.64:3306/clash_traffic`，表 `traffic_minute`（`schema.sql` 只在服务器上跑过一次，客户端不用建表）
+- 连库走 **SSH 隧道**（2026-11-30 起）：本机 `127.0.0.1:13360` → `cjq.tencent:3306`，DSN 里写 `tcp(127.0.0.1:13360)`。隧道脚本 `D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起，断线 5 秒重连。建计划任务需要管理员，所以走 Startup。**服务器 3306 目前仍对公网开放，B 机还在直连**，两台都切隧道后才能关
 - **每台机器一个 `-device`，必须唯一**，面板靠它分设备。改系统主机名**不会**自动改 `-device`——它写死在启动脚本里
 - 密码文件（明文，别进 git / 网盘）：MySQL 密码 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`，mihomo secret `D:\me\docs\traffic-monitor\secret.txt`
 - `/api/health` 的 `storage` 必须是 `mysql`；是 `jsonl` 说明 `-mysql-dsn` 没传进去
@@ -119,6 +120,9 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 - 日志：任务和 `launch-18081.ps1` 都不重定向输出，**没有日志文件**（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的，`data\` 下也没有 monitor.log）
   - 看状态：`curl 127.0.0.1:18081/api/health`；看任务：`Get-ScheduledTaskInfo ClashProcMonitorAutostart`
 - 重启：`Stop-ScheduledTask ClashProcMonitorAutostart` → 按 18081 找 PID `Stop-Process` → `Start-ScheduledTask ClashProcMonitorAutostart`
+  - `launch-18081.ps1` 启动前会等 `127.0.0.1:13360` 最多 120s（隧道是 Startup 拉起的，任务只延迟 20s，不等就会 Ping 失败直接退出）
+  - 本机 3306 和 13306 都被别的进程占着，所以隧道端口用 **13360**
+  - 隧道状态：`Get-NetTCPConnection -LocalPort 13360 -State Listen`；日志 `autostart\mysql-tunnel.log`
 - mihomo secret 用 `D:\me\docs\traffic-monitor\secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）

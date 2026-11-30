@@ -128,12 +128,22 @@ mysql -uroot -p < schema.sql
 
 **第二步：每台机器用 DSN 启动**
 
+推荐走 SSH 隧道（库的 3306 不用对公网开放）：先在本机 `~/.ssh/config` 里配好服务器的别名（下文用 `cjq.tencent`），然后
+
 ```powershell
+# 常驻隧道 127.0.0.1:13360 -> cjq.tencent:3306，断线 5 秒重连
+# Windows 上用 Startup 里的 ClashProcMonitorTunnel.vbs 拉起（建计划任务要管理员）
+wscript "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\ClashProcMonitorTunnel.vbs"
+
 .\clash-proc-monitor.exe `
   -device CJQ-LAPTOP `
   -sub-file "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml" `
-  -mysql-dsn "clash:<password>@tcp(<host>:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
+  -mysql-dsn "clash:<password>@tcp(127.0.0.1:13360)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
 ```
+
+隧道就是一条 `ssh -N -L 127.0.0.1:13360:127.0.0.1:3306 cjq.tencent`，和 `opencode-go-analysis` 的 systemd 单元等价（`ServerAliveInterval=30` + 退出后 5 秒重连）。本地端口用 13360 而不是 3306，避免本机 Docker / 其它 MySQL 抢端口。
+
+**直连方式**（3306 对公网开放时）也可以，把上文的 `127.0.0.1:13360` 换成 `<host>:3306` 即可；公网暴露记得强密码 + 安全组限源 IP。
 
 配了 DSN 之后：
 

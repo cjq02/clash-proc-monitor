@@ -15,6 +15,8 @@
 | `clash-proc-monitor.exe` | 已编译好的单文件程序（Windows amd64） | 必须（或在目标机器自己 `go build`） |
 | `mysql_app_secret.txt` | 格式：`clash` 用户的 MySQL 密码，纯文本一行 | 必须 |
 | `secret.txt` | mihomo 外部控制器的 secret，纯文本一行 | 必须 |
+| `mysql-tunnel.ps1` | SSH 隧道脚本（`autostart\` 目录，ASCII-only，别加中文注释） | 必须 |
+| `ClashProcMonitorTunnel.vbs` | Startup 里拉起隧道的启动项 | 必须 |
 | `setup-on-another-pc.md` | 本文件 | 可选 |
 
 拷过去放在这两个位置即可（和旧机器保持一致，启动脚本里就是按这两个路径读的）：
@@ -35,7 +37,8 @@ D:\me\docs\traffic-monitor\secret.txt
 | Clash Verge 在跑 | 任务栏有图标，能正常上网 | 是 |
 | mihomo 外部控制器 | `curl.exe http://127.0.0.1:9097/version` | 返回 `401`（说明端口通、只是缺 secret）或 JSON |
 | 端口 18081 空闲 | `Test-NetConnection 127.0.0.1 -Port 18081` | `TcpTestSucceeded: False` |
-| 能连远端 MySQL | `Test-NetConnection 43.138.230.64 -Port 3306` | `TcpTestSucceeded: True` |
+| 端口 13360 空闲 | `Test-NetConnection 127.0.0.1 -Port 13360` | `TcpTestSucceeded: False`（被占就改隧道脚本里的 `-Port` 和 DSN） |
+| 能 SSH 到服务器 | `ssh -o BatchMode=yes cjq.tencent hostname` | 输出主机名（`~/.ssh/config` 里要有 `cjq.tencent`，密钥免密） |
 
 如果 9097 连不上：Clash Verge → 设置里确认外部控制器已开启；端口不是 9097 的话，启动时加 `-mihomo http://127.0.0.1:<端口>`。
 
@@ -67,6 +70,15 @@ Select-String -Path "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\clas
 
 ## 4. 先手动跑一次（前台，方便看报错）
 
+先起隧道（另开一个窗口，或者后台跑）：
+
+```powershell
+# 127.0.0.1:13360 -> cjq.tencent:3306，断了自动重连
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1"
+```
+
+再启动程序：
+
 ```powershell
 cd <项目目录>
 
@@ -77,7 +89,7 @@ $pass = (Get-Content D:\me\docs\clash-proc-monitor\mysql_app_secret.txt -Raw).Tr
   -listen 127.0.0.1:18081 `
   -device <新机器名> `
   -sub-file "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml" `
-  -mysql-dsn "clash:$pass@tcp(43.138.230.64:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
+  -mysql-dsn "clash:$pass@tcp(127.0.0.1:13360)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
 ```
 
 启动日志里应该看到：
@@ -115,8 +127,17 @@ curl.exe "http://127.0.0.1:18081/api/aggregate?start=$($now-3600)&end=$now&dimen
 
 ## 6. 配开机自启
 
-新建 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\ClashProcMonitor.vbs`
-（路径可用 `shell:startup` 打开），内容如下，把 `<...>` 换成实际值：
+隧道和程序各一个启动项，都放 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`
+（路径可用 `shell:startup` 打开）。
+
+**6a. 隧道**：`ClashProcMonitorTunnel.vbs`
+
+```vb
+Set sh = CreateObject("WScript.Shell")
+sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1""", 0, False
+```
+
+**6b. 采集程序**：`ClashProcMonitor.vbs`，把 `<...>` 换成实际值
 
 ```vb
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -136,10 +157,14 @@ sh.Run """" & exe & """" & _
        " -listen 127.0.0.1:18081" & _
        " -device <新机器名>" & _
        " -sub-file """ & prof & """" & _
-       " -mysql-dsn clash:" & mysqlPass & "@tcp(43.138.230.64:3306)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s", 0, False
+       " -mysql-dsn clash:" & mysqlPass & "@tcp(127.0.0.1:13360)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s", 0, False
 ```
 
-双击这个 vbs 应该静默启动（无窗口）。重启电脑后 `curl http://127.0.0.1:18081/api/health` 仍然有响应就说明自启成功。
+> 两个启动项会同时拉起，隧道一般先就绪；如果程序先跑起来而 `13360` 还没通，exe 会 Ping 失败退出。
+> 用计划任务那套的话，启动脚本里要像 A 机的 `launch-18081.ps1` 一样先等端口（最多 120s）。
+
+双击这两个 vbs 应该都静默启动（无窗口）。重启后 `curl http://127.0.0.1:18081/api/health` 有响应、
+`Test-NetConnection 127.0.0.1 -Port 13360` 为 True，就说明自启成功。
 
 ---
 
@@ -154,7 +179,7 @@ sh.Run """" & exe & """" & _
 | `-flush` | DSN 模式下自动 `15s` | 落盘间隔 |
 | `-device` | 本机主机名 | 面板的「设备」维度，**必须唯一** |
 | `-sub-file` | `%APPDATA%\...\profiles.yaml` | 解析当前启用的订阅名，填到 `sub` 列 |
-| `-mysql-dsn` | 见上面命令 | 为空则退回本地 JSONL（`data\YYYY-MM-DD.jsonl`） |
+| `-mysql-dsn` | `127.0.0.1:13360`（隧道） | 为空则退回本地 JSONL（`data\YYYY-MM-DD.jsonl`） |
 
 ---
 
@@ -163,7 +188,7 @@ sh.Run """" & exe & """" & _
 | 现象 | 原因 / 处理 |
 |---|---|
 | 面板里 `proc` 全是 `unknown` | mihomo 没开 `find-process-mode: always`，或改完没重启 Clash Verge |
-| 启动就退出，日志 `mysql: ...` | 密码文件里有换行/空格没 trim；或出站到 3306 被防火墙/代理拦了 |
+| 启动就退出，日志 `mysql: ...` | 密码文件里有换行/空格没 trim；或**隧道没起来**（先 `Test-NetConnection 127.0.0.1 -Port 13360`，看 `autostart\mysql-tunnel.log`）；或账号无权限 |
 | `storage: jsonl` | `-mysql-dsn` 没传进去（vbs 里引号拼错、密码为空） |
 | 面板能开但没数据 | `/api/health` 看 `sub` 是否为空；再看 mihomo 的 `/connections` 是否真在跑流量 |
 | 两台机器在面板里合成一个 | 两台用了同一个 `-device`，改掉其中一台后重启 |
