@@ -52,7 +52,7 @@ cd clash-proc-monitor
 go build -o clash-proc-monitor.exe .
 ```
 
-运行（Windows PowerShell）：
+运行（PowerShell 7 `pwsh`；只有 5.1 的机器把 `pwsh` 换成 `powershell` 也能跑）：
 
 ```powershell
 # 简单方式：密钥放环境变量

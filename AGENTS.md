@@ -100,7 +100,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 **共用约定**
 
 - 存储：**远程 MySQL** `43.138.230.64:3306/clash_traffic`，表 `traffic_minute`（`schema.sql` 只在服务器上跑过一次，客户端不用建表）
-- 连库走 **SSH 隧道**（2026-11-30 起）：本机 `127.0.0.1:13360` → `cjq.tencent:3306`，DSN 里写 `tcp(127.0.0.1:13360)`。隧道脚本 `D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起，断线 5 秒重连。建计划任务需要管理员，所以走 Startup。**服务器 3306 目前仍对公网开放，B 机还在直连**，两台都切隧道后才能关
+- 连库走 **SSH 隧道**（2026-11-30 起）：本机 `127.0.0.1:13360` → `cjq.tencent:3306`，DSN 里写 `tcp(127.0.0.1:13360)`。隧道脚本 `D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起（优先 `pwsh`，5.1 兜底），断线 5 秒重连。建计划任务需要管理员，所以走 Startup。**服务器 3306 目前仍对公网开放，B 机还在直连**，两台都切隧道后才能关
 - **每台机器一个 `-device`，必须唯一**，面板靠它分设备。改系统主机名**不会**自动改 `-device`——它写死在启动脚本里
 - 密码文件（明文，别进 git / 网盘）：MySQL 密码 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`，mihomo secret `D:\me\docs\traffic-monitor\secret.txt`
 - `/api/health` 的 `storage` 必须是 `mysql`；是 `jsonl` 说明 `-mysql-dsn` 没传进去
@@ -112,11 +112,12 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 - 仓库 / 二进制：`D:\me\git\clash-proc-monitor\clash-proc-monitor.exe`
 - 设备名 `CJQ-LAPTOP`：机器原名 `LAPTOP-CJQ`，2026-11-27 改名。`-device` 不在 exe 里，在启动脚本里，改名后必须手动同步
 - 自启：计划任务 `ClashProcMonitorAutostart`（用户 `Lenovo`，登录后延迟 20s），动作是
-  `powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\docs\clash-proc-monitor\autostart\launch-18081.ps1"`
+  `pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\docs\clash-proc-monitor\autostart\launch-18081.ps1"`
+  - 2026-11-30 起任务和自启项都换成 **PowerShell 7**（`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`）；5.1 只作兜底
   - **`launch-18081.ps1` 里的 `-device` 是设备名的唯一来源**；改完要重启任务才生效
   - 2026-11-27 21:20 由 `autostart\install.ps1` / `install.cmd` 安装，同时把 Startup 里的 `ClashProcMonitor.vbs`、`ClashTrafficMonitor.vbs`、`Clash Verge.lnk` 移到了 `autostart\backup-20261127-212013\`——**Startup 文件夹里已经没有本项目条目**，别再往那儿放 vbs，会和任务抢 18081
   - 同一套还有 `ClashTrafficMonitorAutostart`（旧版 18888）、`ClashVergeAutostart`
-  - 任务的 principal 仍是旧机器名 `LAPTOP-CJQ\Lenovo`：现在能正常跑，但用 `install.ps1` 重注册可能报「账户名与安全标识间无任何映射」，届时用 `CJQ-LAPTOP\Lenovo` 重建
+  - 任务的 principal 是 `CJQ-LAPTOP\Lenovo`（XML 里存 SID）：2026-11-30 用 `install.ps1` 的 `Register-ScheduledTask -Force` 重建；用 `Set-ScheduledTask` / COM 改动作仍会报「账户名与安全标识间无任何映射」，别走那条路
 - 日志：任务和 `launch-18081.ps1` 都不重定向输出，**没有日志文件**（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的，`data\` 下也没有 monitor.log）
   - 看状态：`curl 127.0.0.1:18081/api/health`；看任务：`Get-ScheduledTaskInfo ClashProcMonitorAutostart`
 - 重启：`Stop-ScheduledTask ClashProcMonitorAutostart` → 按 18081 找 PID `Stop-Process` → `Start-ScheduledTask ClashProcMonitorAutostart`

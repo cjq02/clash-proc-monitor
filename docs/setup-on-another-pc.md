@@ -74,7 +74,8 @@ Select-String -Path "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\clas
 
 ```powershell
 # 127.0.0.1:13360 -> cjq.tencent:3306，断了自动重连
-powershell -NoProfile -ExecutionPolicy Bypass -File "D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1"
+# 默认用 PowerShell 7；只有 5.1 的机器把 pwsh 换成 powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File "D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1"
 ```
 
 再启动程序：
@@ -130,11 +131,15 @@ curl.exe "http://127.0.0.1:18081/api/aggregate?start=$($now-3600)&end=$now&dimen
 隧道和程序各一个启动项，都放 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`
 （路径可用 `shell:startup` 打开）。
 
-**6a. 隧道**：`ClashProcMonitorTunnel.vbs`
+**6a. 隧道**：`ClashProcMonitorTunnel.vbs`（优先 PowerShell 7，没有就回退 5.1）
 
 ```vb
-Set sh = CreateObject("WScript.Shell")
-sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1""", 0, False
+Set sh  = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+ps = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe")
+If Not fso.FileExists(ps) Then ps = "powershell.exe"
+cmd = """" & ps & """ -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1"""
+sh.Run cmd, 0, False
 ```
 
 **6b. 采集程序**：`ClashProcMonitor.vbs`，把 `<...>` 换成实际值
