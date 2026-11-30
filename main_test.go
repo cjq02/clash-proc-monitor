@@ -34,6 +34,25 @@ func TestAggregateWeighted(t *testing.T) {
 	}
 }
 
+func TestBucketLabel(t *testing.T) {
+	// 2026-11-27 是周五，属于 ISO 第 48 周
+	ts := time.Date(2026, 11, 27, 10, 30, 0, 0, time.Local).Unix()
+	for _, c := range []struct{ dim, want string }{
+		{dimDay, "2026-11-27"},
+		{dimWeek, "2026-W48"},
+		{dimMonth, "2026-11"},
+	} {
+		if got := bucketLabel(ts, c.dim); got != c.want {
+			t.Errorf("bucketLabel(%q) = %q, want %q", c.dim, got, c.want)
+		}
+	}
+	// ISO 周年边界：2026 有 53 周，2027-01-01 仍属于 2026-W53（和 MySQL 的 %x-W%v 一致）
+	ny := time.Date(2027, 1, 1, 0, 0, 0, 0, time.Local).Unix()
+	if got := bucketLabel(ny, dimWeek); got != "2026-W53" {
+		t.Errorf("bucketLabel 跨年周 = %q, want 2026-W53", got)
+	}
+}
+
 func TestIngestPrimesBaseline(t *testing.T) {
 	a := newAggregator(time.Hour)
 	first := []conn{{ID: "c1", Upload: 1000, Download: 2000, Metadata: metadata{Process: "p", Host: "h"}}}

@@ -377,14 +377,50 @@ var columnOf = map[string]string{
 	"chain": "chain", "ip": "ip", "sub": "sub", "device": "device",
 }
 
-// dimDay 是伪维度：不按列分组，而是按本地日历天分组。
-const dimDay = "day"
+// 时间桶伪维度：不按列分组，而是按本地日历折算成天 / ISO 周 / 月。
+const (
+	dimDay   = "day"
+	dimWeek  = "week"
+	dimMonth = "month"
+)
 
-// dayExpr 把 ts（分钟时间戳）折叠成本地日期。偏移量取自进程时区，因此不依赖
-// MySQL 会话时区，和 JSONL 路径的 time.Format 结果一致。
-func dayExpr() string {
+// isBucket 判断维度是否时间桶（这几个维度不参与 key，查询时现算）。
+func isBucket(dim string) bool {
+	switch dim {
+	case dimDay, dimWeek, dimMonth:
+		return true
+	}
+	return false
+}
+
+// bucketExpr 把 ts（分钟时间戳）按本地日历折算成桶标签。偏移量取自进程时区，
+// 因此不依赖 MySQL 会话时区，和 JSONL 路径的 bucketLabel 结果一致。
+func bucketExpr(dim string) string {
 	_, off := time.Now().Zone()
-	return fmt.Sprintf("CAST(CAST(DATE_ADD('1970-01-01', INTERVAL FLOOR((ts + %d) / 86400) DAY) AS DATE) AS CHAR)", off)
+	local := fmt.Sprintf("DATE_ADD('1970-01-01', INTERVAL FLOOR((ts + %d) / 86400) DAY)", off)
+	switch dim {
+	case dimWeek:
+		// ISO 周（周一起算），和 Go 的 time.ISOWeek() 对齐
+		return fmt.Sprintf("DATE_FORMAT(%s, '%%x-W%%v')", local)
+	case dimMonth:
+		return fmt.Sprintf("DATE_FORMAT(%s, '%%Y-%%m')", local)
+	default:
+		return fmt.Sprintf("CAST(CAST(%s AS DATE) AS CHAR)", local)
+	}
+}
+
+// bucketLabel 是 bucketExpr 的 Go 版本，两种存储路径的标签格式必须一致。
+func bucketLabel(minute int64, dim string) string {
+	t := time.Unix(minute, 0)
+	switch dim {
+	case dimWeek:
+		y, w := t.ISOWeek()
+		return fmt.Sprintf("%04d-W%02d", y, w)
+	case dimMonth:
+		return t.Format("2006-01")
+	default:
+		return t.Format("2006-01-02")
+	}
 }
 
 // filter narrows a query to one dimension, e.g. device IN ("LAPTOP-CJQ","PC").
@@ -428,8 +464,8 @@ func multiplierOf(chain string) float64 {
 
 func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
 	col, ok := columnOf[dim]
-	if dim == dimDay {
-		col = dayExpr()
+	if isBucket(dim) {
+		col = bucketExpr(dim)
 	} else if !ok {
 		col = "host"
 	}
@@ -442,8 +478,8 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 		if len(f.Vals) == 0 {
 			continue
 		}
-		if f.Dim == dimDay {
-			where = append(where, inExpr(dayExpr(), f.Vals, &args))
+		if isBucket(f.Dim) {
+			where = append(where, inExpr(bucketExpr(f.Dim), f.Vals, &args))
 			continue
 		}
 		fc, ok := columnOf[f.Dim]
@@ -524,8 +560,8 @@ func labelOf(r row, dim string) string {
 		v = r.Sub
 	case "device":
 		v = r.Device
-	case dimDay:
-		v = time.Unix(r.Minute, 0).Format("2006-01-02")
+	case dimDay, dimWeek, dimMonth:
+		v = bucketLabel(r.Minute, dim)
 	default:
 		v = r.Host
 	}
@@ -944,7 +980,7 @@ func parseRange(q map[string][]string) (from, to int64) {
 // parseFilters reads f_device / f_sub / f_proc / ... query params. The same dim
 // may repeat (f_device=a&f_device=b) and becomes one OR-ed filter.
 func parseFilters(q map[string][]string) []filter {
-	dims := []string{"device", "sub", "proc", "host", "rule", "chain", "ip", dimDay}
+	dims := []string{"device", "sub", "proc", "host", "rule", "chain", "ip", dimDay, dimWeek, dimMonth}
 	out := make([]filter, 0, len(dims))
 	for _, d := range dims {
 		vals := make([]string, 0, len(q["f_"+d]))
@@ -961,7 +997,7 @@ func parseFilters(q map[string][]string) []filter {
 }
 
 func dimOrDefault(d string) string {
-	if d == dimDay {
+	if isBucket(d) {
 		return d
 	}
 	if _, ok := columnOf[d]; ok {

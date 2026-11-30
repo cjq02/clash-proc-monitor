@@ -45,8 +45,9 @@
     padding: 11px 13px; margin-bottom: 12px;
   }
   .ctl { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .ctl[hidden] { display: none; }               /* display:flex 会盖掉 UA 的 [hidden] */
   .ctl-label { color: var(--muted); font-size: 12px; white-space: nowrap; }
-  .seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+  .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
   .seg button {
     border: 0; background: transparent; color: #a9b3bf; font: inherit; font-size: 12.5px;
     padding: 4px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap;
@@ -193,7 +194,7 @@
   </header>
 
   <section class="controls">
-    <div class="ctl">
+    <div class="ctl" id="range-ctl">
       <span class="ctl-label">时间范围</span>
       <div class="seg">
         <button data-h="1">1 小时</button>
@@ -231,6 +232,8 @@
         <button data-d="chain">节点</button>
         <button data-d="ip">IP</button>
         <button data-d="day">按天</button>
+        <button data-d="week">按周</button>
+        <button data-d="month">按月</button>
       </div>
     </div>
     <div class="actions">
@@ -273,10 +276,8 @@
 </div>
 
 <script>
-const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期' };
+const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期', week: '周', month: '月份' };
 const HOUR_CHOICES = [1, 6, 24, 72, 168, 720];
-const HOUR_LABELS = { 1: '1 小时', 6: '6 小时', 24: '24 小时', 72: '3 天', 168: '7 天', 720: '30 天' };
-const DAY_MS = 86400000;
 let hours = 24;
 let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天
 let selDevice = '';         // 设备单选，空 = 全部
@@ -291,14 +292,14 @@ let trail = [];             // 维度内下钻 [{dim, value}]
 
 const $ = id => document.getElementById(id);
 // 按天视图（含点进某一天）按整天算，其它维度仍是滚动小时窗口
-const isDayView = () => picked === 'day' || trail.some(t => t.dim === 'day');
+// 时间桶维度：按本地日历折算，选它们时时间范围无意义，直接查全部历史
+const BUCKET_DIMS = ['day', 'week', 'month'];
+const isBucketView = () => BUCKET_DIMS.includes(picked) || trail.some(t => BUCKET_DIMS.includes(t.dim));
 
 function range() {
   const end = Date.now();
-  if (!isDayView()) return { start: end - hours * 3600 * 1000, end };
-  const days = Math.max(1, Math.round(hours / 24));
-  const midnight = new Date(end).setHours(0, 0, 0, 0);
-  return { start: midnight - (days - 1) * DAY_MS, end }; // 从本地 0 点往前推，避免边界天被截断
+  if (isBucketView()) return { start: 0, end };   // 时间桶：不限窗口
+  return { start: end - hours * 3600 * 1000, end };
 }
 
 // ---- URL state ----
@@ -323,7 +324,7 @@ function readState() {
       .map(d => ({ dim: d, value: p.get('f_' + d) || '' }))
       .filter(t => t.value !== '');
   }
-  if (picked === 'day' && hours < 24) hours = 24; // 按天没有小时窗口，最小「今天」
+  if (BUCKET_DIMS.includes(picked) && hours < 24) hours = 24; // 时间桶不用小时窗
 }
 
 function writeState() {
@@ -343,12 +344,11 @@ function writeState() {
 }
 
 function applyUI() {
-  const day = isDayView();
+  const day = isBucketView();
+  $('range-ctl').hidden = day;                                   // 时间桶不显示时间范围
   document.querySelectorAll('[data-h]').forEach(x => {
     const h = +x.dataset.h;
     x.classList.toggle('on', h === hours);
-    x.disabled = day && h < 24;                                  // 按天只能选整天
-    x.textContent = day && h === 24 ? '今天' : HOUR_LABELS[h];
   });
   document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x.dataset.d === picked));
   $('noproxy').classList.toggle('on', excludeDirect);
@@ -364,10 +364,10 @@ function applyUI() {
 
 // 当前层展示什么维度：顶层就是选中的维度，点行再交叉下钻一层
 function currentDim() {
-  if (picked === 'day') return 'day';
   const last = trail[trail.length - 1];
+  if (BUCKET_DIMS.includes(picked)) return picked;      // 顶层选了时间桶
   if (!last) return picked;
-  if (last.dim === 'day') return picked;      // 某天的明细，按当前维度
+  if (BUCKET_DIMS.includes(last.dim)) return picked;    // 点进某个天/周/月：看当前维度
   if (last.dim === 'host') return 'proc';
   return 'host';
 }
@@ -495,7 +495,7 @@ document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
 
 document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
   picked = b.dataset.d;
-  if (picked === 'day' && hours < 24) hours = 24;  // 按天最小窗口是「今天」
+  if (BUCKET_DIMS.includes(picked)) hours = hours < 24 ? 24 : hours;  // 时间桶不用小时窗
   applyFilters();
 });
 
@@ -537,14 +537,14 @@ async function load() {
     + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
 
   $('col-name').textContent = DIM_NAMES[dim];
-  $('s-window').textContent = `${fmtTime(r.start)} → ${fmtTime(r.end)}` + (weighted ? ' · 已按倍率折算' : '');
+  $('s-window').textContent = (isBucketView() ? '全部历史' : `${fmtTime(r.start)} → ${fmtTime(r.end)}`) + (weighted ? ' · 已按倍率折算' : '');
   $('drill-hint').textContent = canDrill() ? '点击行下钻' : '';
 
   try {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const d = await resp.json();
-    if (dim === 'day') d.items.sort((a, b) => a.label.localeCompare(b.label)); // 日期按时间正序
+    if (BUCKET_DIMS.includes(dim)) d.items.sort((a, b) => a.label.localeCompare(b.label)); // 日期/周/月按时间正序
     const max = Math.max(1, ...d.items.map(i => i.total));
     $('s-up').textContent = fmt(d.upload);
     $('s-down').textContent = fmt(d.download);
@@ -571,7 +571,7 @@ async function load() {
     tb.querySelectorAll('tr.row').forEach(tr => tr.onclick = () => {
       if (!canDrill()) return;
       trail.push({ dim, value: tr.dataset.label });
-      if (dim === 'day') picked = 'host';   // 点进某一天：换成看当天的域名
+      if (BUCKET_DIMS.includes(dim)) picked = 'host';   // 点进某天/周/月：换成看域名
       applyFilters();
     });
   } catch (e) {
