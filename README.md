@@ -79,21 +79,24 @@ $env:MIHOMO_SECRET = "你的secret"
 | `-device` | 主机名 | 上报的设备名，用于多设备区分 |
 | `-sub-file` | 空 | Clash Verge 的 `profiles.yaml` 路径，用来自动识别当前订阅 |
 | `-mysql-dsn` | 空 | MySQL DSN，填了就改用 MySQL 存储（见下） |
+| `-quota` | 空 | 月度额度（`500GB` / `1.5TB`，二进制单位），面板显示额度进度和预计耗尽日；不填则不显示 |
+| `-reset-tz` | `local` | 额度重置边界的时区：`local` / `UTC` / IANA 名称（如 `Asia/Shanghai`）。机场按 UTC 结算时填 `UTC` |
 
 ## HTTP API
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/health` | 存活检查（含内存窗口起点 `memory_cutoff`） |
+| `GET /api/health` | 存活检查（含内存窗口起点 `memory_cutoff`、`quota`、`reset_tz`） |
+| `GET /api/quota?f_sub=` | 当前计费周期的已用量与周期边界（`start`/`end`/`prev_start`），只算代理流量、按倍率折算 |
 | `GET /api/aggregate?start=&end=&dimension=&limit=` | 按维度聚合 |
 | `GET /api/drill?start=&end=&primary=&value=&secondary=&limit=` | 下钻：先按 primary=value 过滤，再按 secondary 聚合 |
 | `GET /api/export?start=&end=&dimension=&primary=&value=` | 导出 CSV |
 
 - `start` / `end`：Unix 时间戳，秒或毫秒都支持（毫秒会自动折算）
-- `dimension` / `primary` / `secondary`：`proc` / `host` / `rule` / `chain` / `ip` / `day`
+- `dimension` / `primary` / `secondary`：`proc` / `host` / `rule` / `chain` / `ip` / `day` / `week` / `month`（后三个是时间桶，按本地日历或 `-reset-tz` 折算）
 - `exclude_direct=1`：只统计走代理的流量（排除 `DIRECT`）。**API 默认包含直连，面板默认排除**
 - `weighted=1`：按节点名里的「倍率:X」折算上传/下载（CSV 导出同样生效）；取不到倍率按 1x
-- 任意过滤：`f_device=`、`f_sub=`、`f_proc=`、`f_host=`、`f_rule=`、`f_chain=`、`f_ip=`、`f_day=`，可叠加；`f_device=` 可重复出现表示多选（`col IN (...)`）
+- 任意过滤：`f_device=`、`f_sub=`、`f_proc=`、`f_host=`、`f_rule=`、`f_chain=`、`f_ip=`、`f_day=`、`f_week=`、`f_month=`，可叠加；`f_device=` 可重复出现表示多选（`col IN (...)`）
 
 ```bash
 # 某台设备、某条订阅下的进程排行
