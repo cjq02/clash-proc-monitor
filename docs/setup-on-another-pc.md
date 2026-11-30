@@ -14,7 +14,7 @@
 |---|---|---|
 | `clash-proc-monitor.exe` | 已编译好的单文件程序（Windows amd64） | 必须（或在目标机器自己 `go build`） |
 | `mysql_app_secret.txt` | 格式：`clash` 用户的 MySQL 密码，纯文本一行 | 必须 |
-| `secret.txt` | mihomo 外部控制器的 secret，纯文本一行 | 必须 |
+| `mihomo_secret.txt` | mihomo 外部控制器的 secret，纯文本一行 | 必须 |
 | `mysql-tunnel.ps1` | SSH 隧道脚本（`autostart\` 目录，ASCII-only，别加中文注释） | 必须 |
 | `ClashProcMonitorTunnel.vbs` | Startup 里拉起隧道的启动项 | 必须 |
 | `setup-on-another-pc.md` | 本文件 | 可选 |
@@ -23,7 +23,7 @@
 
 ```
 D:\me\docs\clash-proc-monitor\mysql_app_secret.txt
-D:\me\docs\traffic-monitor\secret.txt
+D:\me\docs\clash-proc-monitor\mihomo_secret.txt
 ```
 
 > 位置不一致也行，改启动脚本里对应的路径就行。**不要把这两个密码文件提交到 git。**
@@ -63,8 +63,8 @@ enable-external-controller: true
 Select-String -Path "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\clash-verge.yaml" -Pattern '^secret:'
 ```
 
-记下这一行的值（`config.yaml` 里也有一份，通常相同）。如果和拷过来的 `secret.txt` 不一样，
-**以本机的为准**，把 `secret.txt` 改成新值。
+记下这一行的值（`config.yaml` 里也有一份，通常相同）。如果和拷过来的 `mihomo_secret.txt` 不一样，
+**以本机的为准**，把 `mihomo_secret.txt` 改成新值。
 
 ---
 
@@ -83,7 +83,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "D:\me\docs\clash-proc-monitor\aut
 ```powershell
 cd <项目目录>
 
-$env:MIHOMO_SECRET = (Get-Content D:\me\docs\traffic-monitor\secret.txt -Raw).Trim()
+$env:MIHOMO_SECRET = (Get-Content D:\me\docs\clash-proc-monitor\mihomo_secret.txt -Raw).Trim()
 $pass = (Get-Content D:\me\docs\clash-proc-monitor\mysql_app_secret.txt -Raw).Trim()
 
 .\clash-proc-monitor.exe `
@@ -151,7 +151,7 @@ Set sh  = CreateObject("WScript.Shell")
 exe  = "<项目目录>\clash-proc-monitor.exe"
 prof = sh.ExpandEnvironmentStrings("%APPDATA%") & "\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml"
 
-secret    = Trim(fso.OpenTextFile("D:\me\docs\traffic-monitor\secret.txt", 1).ReadAll)
+secret    = Trim(fso.OpenTextFile("D:\me\docs\clash-proc-monitor\mihomo_secret.txt", 1).ReadAll)
 mysqlPass = Trim(fso.OpenTextFile("D:\me\docs\clash-proc-monitor\mysql_app_secret.txt", 1).ReadAll)
 
 Set env = sh.Environment("PROCESS")
@@ -177,7 +177,7 @@ sh.Run """" & exe & """" & _
 
 | 参数 | 本机取值 | 说明 |
 |---|---|---|
-| `-listen` | `127.0.0.1:18081` | 面板地址；8080/18080/18888 在本机被别的程序占过 |
+| `-listen` | `127.0.0.1:18081` | 面板地址；8080/18080 在本机被别的程序占过（18888 是已下线的旧面板，别用） |
 | `-mihomo` | `http://127.0.0.1:9097` | external controller 地址 |
 | `-secret` | 或环境变量 `MIHOMO_SECRET` | 环境变量优先，脚本里用环境变量 |
 | `-interval` | 默认 `100ms` | **不要调大**：短连接在两次轮询之间断掉就永久丢失，3s 只能抓到 3%~10% |
@@ -207,6 +207,6 @@ sh.Run """" & exe & """" & _
 
 ## 9. 安全提醒
 
-- `mysql_app_secret.txt` / `secret.txt` 都是**明文密码**，放在本机任意可读位置，别放网盘、别提交 git（`.gitignore` 已忽略 `data/`、`*.log`，但没忽略 docs 下的这两个文件，注意别放进仓库目录）
+- `mysql_app_secret.txt` / `mihomo_secret.txt` 都是**明文密码**，放在本机任意可读位置，别放网盘、别提交 git（`.gitignore` 已忽略 `data/`、`*.log`，但没忽略 docs 下的这两个文件，注意别放进仓库目录）
 - 远端 MySQL 的 3306 是公网可达的，账号是 `clash@'%'`；有条件的话在云安全组限制来源 IP，或走 SSH 隧道
 - 面板无鉴权，只监听 `127.0.0.1`；确需远程查看时再考虑 `-listen 0.0.0.0:18081` + 防火墙/内网访问控制

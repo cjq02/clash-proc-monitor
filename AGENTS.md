@@ -107,7 +107,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 - 存储：**远程 MySQL** `43.138.230.64:3306/clash_traffic`，表 `traffic_minute`（`schema.sql` 只在服务器上跑过一次，客户端不用建表）
 - 连库走 **SSH 隧道**（2026-11-30 起）：本机 `127.0.0.1:13360` → `cjq.tencent:3306`，DSN 里写 `tcp(127.0.0.1:13360)`。隧道脚本 `D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起（优先 `pwsh`，5.1 兜底），断线 5 秒重连。建计划任务需要管理员，所以走 Startup。**服务器 3306 目前仍对公网开放，B 机还在直连**，两台都切隧道后才能关
 - **每台机器一个 `-device`，必须唯一**，面板靠它分设备。改系统主机名**不会**自动改 `-device`——它写死在启动脚本里
-- 密码文件（明文，别进 git / 网盘）：MySQL 密码 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`，mihomo secret `D:\me\docs\traffic-monitor\secret.txt`
+- 密码文件（明文，别进 git / 网盘）：MySQL 密码 `D:\me\docs\clash-proc-monitor\mysql_app_secret.txt`，mihomo secret `D:\me\docs\clash-proc-monitor\mihomo_secret.txt`
 - `/api/health` 的 `storage` 必须是 `mysql`；是 `jsonl` 说明 `-mysql-dsn` 没传进去
 - `data\*.jsonl` 是切 MySQL 之前的本地数据，两种模式互不迁移
 - 加第三台机器的完整步骤见 `docs/setup-on-another-pc.md`
@@ -121,7 +121,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - 2026-11-30 起任务和自启项都换成 **PowerShell 7**（`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`）；5.1 只作兜底
   - **`launch-18081.ps1` 里的 `-device` 是设备名的唯一来源**；改完要重启任务才生效
   - 2026-11-27 21:20 由 `autostart\install.ps1` / `install.cmd` 安装，同时把 Startup 里的 `ClashProcMonitor.vbs`、`ClashTrafficMonitor.vbs`、`Clash Verge.lnk` 移到了 `autostart\backup-20261127-212013\`——**Startup 文件夹里已经没有本项目条目**，别再往那儿放 vbs，会和任务抢 18081
-  - 同一套还有 `ClashTrafficMonitorAutostart`（旧版 18888）、`ClashVergeAutostart`
+  - 同一套还有 `ClashVergeAutostart`；旧版 18888 的 `ClashTrafficMonitorAutostart` 和它的项目目录 `D:\me\docs\traffic-monitor` 已于 2026-11-30 删除（别再找它）
   - 任务的 principal 是 `CJQ-LAPTOP\Lenovo`（XML 里存 SID）：2026-11-30 用 `install.ps1` 的 `Register-ScheduledTask -Force` 重建；用 `Set-ScheduledTask` / COM 改动作仍会报「账户名与安全标识间无任何映射」，别走那条路
 - 日志：任务和 `launch-18081.ps1` 都不重定向输出，**没有日志文件**（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的，`data\` 下也没有 monitor.log）
   - 看状态：`curl 127.0.0.1:18081/api/health`；看任务：`Get-ScheduledTaskInfo ClashProcMonitorAutostart`
@@ -129,7 +129,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - `launch-18081.ps1` 启动前会等 `127.0.0.1:13360` 最多 120s（隧道是 Startup 拉起的，任务只延迟 20s，不等就会 Ping 失败直接退出）
   - 本机 3306 和 13306 都被别的进程占着，所以隧道端口用 **13360**
   - 隧道状态：`Get-NetTCPConnection -LocalPort 13360 -State Listen`；日志 `autostart\mysql-tunnel.log`
-- mihomo secret 用 `D:\me\docs\traffic-monitor\secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
+- mihomo secret 用 `D:\me\docs\clash-proc-monitor\mihomo_secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 
@@ -164,7 +164,7 @@ A 机（CJQ-LAPTOP）当前对应关系：
 
 ## 坑
 
-- 端口 8080 / 18080 / 18888 在 A 机已被占用，测试用 **18081**
+- 端口 8080 / 18080 在 A 机被别的进程占着；**18888 空着但别用**（那是旧版第三方面板的端口，2026-11-30 已下线，测试统一用 **18081**）
 - **改 `-device` 不会迁移历史**：库里旧行仍挂在旧名字下，面板会多出一台设备，需要 `UPDATE traffic_minute SET device=<新名> WHERE device=<旧名>` 回填；要避免主键冲突就先确认新名字下没有行
 - **改名后下拉里仍出现旧设备名**（2026-11-30 踩过）：一是 `launch-18081.ps1` / `install.ps1` 里的 `-device` 没改，重启后旧名字复活；二是库里残留旧名字的行。两者都要处理，处理完 `SELECT DISTINCT device` 应该只剩真实设备
 - **设备下拉不再受订阅过滤影响**（2026-11-27 修）：搜索设备列表时 `filtersQS('device')` 不带 `f_sub`，所以两台机器的 Clash Verge profile 名不同也不会互相隐藏。注意**表格本身**仍按当前选中的订阅过滤，想看某台机器在别的订阅下的流量还是要「订阅 → 全部」
