@@ -6,3 +6,6 @@
 /data/
 *.log
 *.exe~
+
+# local config (see .env.example)
+/.env

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bufio"
 	"database/sql"
 	"embed"
 	"encoding/csv"
@@ -855,9 +856,86 @@ func (m *mihomo) connections() ([]conn, error) {
 	return cr.Connections, nil
 }
 
+// ---- config: flags + environment (.env) ----
+
+// envName maps a flag name to its environment variable: -mysql-dsn -> CPM_MYSQL_DSN.
+func envName(flagName string) string {
+	return "CPM_" + strings.ToUpper(strings.ReplaceAll(flagName, "-", "_"))
+}
+
+// loadEnvFile reads a dotenv subset (KEY=VALUE, '#' comments, optional `export `,
+// surrounding quotes stripped) and sets the variables that are not already in the
+// environment, so an explicit export always wins over the file. A missing file is
+// not an error. Returns how many variables were set.
+//
+// Values are literal: no %VAR% / $VAR expansion, no shell syntax.
+func loadEnvFile(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer f.Close()
+
+	n := 0
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); exists {
+			continue
+		}
+		os.Setenv(key, strings.Trim(strings.TrimSpace(val), `"'`))
+		n++
+	}
+	return n, sc.Err()
+}
+
+// applyEnvDefaults fills every flag that was not passed on the command line from
+// the environment: CPM_<FLAG> (e.g. CPM_MYSQL_DSN), plus the established
+// MIHOMO_SECRET for -secret. Precedence: explicit flag > env / .env > default.
+func applyEnvDefaults() {
+	given := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
+	flag.VisitAll(func(f *flag.Flag) {
+		if given[f.Name] || f.Name == "env-file" {
+			return
+		}
+		keys := []string{envName(f.Name)}
+		if f.Name == "secret" {
+			keys = append([]string{"MIHOMO_SECRET"}, keys...)
+		}
+		for _, k := range keys {
+			v, ok := os.LookupEnv(k)
+			if !ok || v == "" {
+				continue
+			}
+			if err := f.Value.Set(v); err != nil {
+				log.Fatalf("%s: bad value from %s: %v", f.Name, k, err)
+			}
+			return
+		}
+	})
+}
+
 // ---- main ----
 
 func main() {
+	envFile := flag.String("env-file", ".env", "dotenv file used for CPM_* defaults (empty disables)")
 	listen := flag.String("listen", "127.0.0.1:18081", "dashboard listen address")
 	api := flag.String("mihomo", "http://127.0.0.1:9097", "mihomo external controller base URL")
 	secret := flag.String("secret", os.Getenv("MIHOMO_SECRET"), "mihomo API secret")
@@ -871,6 +949,19 @@ func main() {
 	quotaFlag := flag.String("quota", "", "monthly quota for the panel progress bar, e.g. 500GB / 1.5TB (binary units)")
 	resetTZ := flag.String("reset-tz", "local", "quota reset boundary timezone: local, UTC, or an IANA name like Asia/Shanghai")
 	flag.Parse()
+
+	// .env is loaded after parsing so -env-file can point somewhere else, then any
+	// flag the user did not pass is filled from CPM_* / MIHOMO_SECRET.
+	if *envFile != "" {
+		n, err := loadEnvFile(*envFile)
+		if err != nil {
+			log.Fatalf("env-file: %v", err)
+		}
+		if n > 0 {
+			log.Printf("env: loaded %d vars from %s", n, *envFile)
+		}
+	}
+	applyEnvDefaults()
 
 	devName := *device
 	if devName == "" {

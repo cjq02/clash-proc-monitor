@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -192,5 +194,63 @@ func TestMultiplierOf(t *testing.T) {
 		if got := multiplierOf(c.chain); got != c.want {
 			t.Errorf("multiplierOf(%q) = %v, want %v", c.chain, got, c.want)
 		}
+	}
+}
+
+func TestEnvName(t *testing.T) {
+	cases := map[string]string{
+		"mysql-dsn": "CPM_MYSQL_DSN",
+		"sub-file":  "CPM_SUB_FILE",
+		"listen":    "CPM_LISTEN",
+		"reset-tz":  "CPM_RESET_TZ",
+	}
+	for flagName, want := range cases {
+		if got := envName(flagName); got != want {
+			t.Errorf("envName(%q) = %q, want %q", flagName, got, want)
+		}
+	}
+}
+
+func TestLoadEnvFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".env")
+	body := "" +
+		"# comment\n" +
+		"\n" +
+		"CPM_TEST_PLAIN=hello\n" +
+		"export CPM_TEST_EXPORT=world\n" +
+		"CPM_TEST_QUOTED=\"a b\"\n" +
+		"CPM_TEST_SINGLE='c&d'\n" +
+		"CPM_TEST_KEEP=from-file\n" +
+		"bad line without equals\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CPM_TEST_KEEP", "from-env")
+
+	n, err := loadEnvFile(path)
+	if err != nil {
+		t.Fatalf("loadEnvFile: %v", err)
+	}
+	if n != 4 { // KEEP is skipped because the variable already exists
+		t.Errorf("set %d vars, want 4", n)
+	}
+	want := map[string]string{
+		"CPM_TEST_PLAIN":  "hello",
+		"CPM_TEST_EXPORT": "world",
+		"CPM_TEST_QUOTED": "a b",
+		"CPM_TEST_SINGLE": "c&d",
+		"CPM_TEST_KEEP":   "from-env",
+	}
+	for k, v := range want {
+		if got := os.Getenv(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+		t.Cleanup(func() { os.Unsetenv(k) })
+	}
+
+	missing, err := loadEnvFile(filepath.Join(dir, "nope.env"))
+	if err != nil || missing != 0 {
+		t.Errorf("missing file: n=%d err=%v, want 0/nil", missing, err)
 	}
 }
