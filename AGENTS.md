@@ -42,13 +42,14 @@
 
 ## 面板状态（web/index.html）
 
-- 状态都在 URL 里：`picked`（维度 `proc`/`host`/`rule`/`chain`/`ip`/`day`/`week`/`month`）、`selDevice`（设备**单选**，空=全部）、`selSub`（订阅单选，空=全部）、`trail`（维度内下钻 `[{dim,value}]`）、`hours`（仅非时间桶维度用）、`excludeDirect`、`weighted`（倍率折算开关，默认关）。
+- 状态都在 URL 里：`picked`（维度 `proc`/`host`/`rule`/`chain`/`ip`/`day`/`week`/`month`）、`selDevice`（设备**单选**，空=全部）、`selSub`（订阅单选，空=全部）、`trail`（维度内下钻 `[{dim,value}]`）、`r`（时间范围预设，见下）、`excludeDirect`、`weighted`（倍率折算开关，默认关）。
 - **设备 / 订阅是过滤器，不是表格层级**：两个下拉，选择后直接作用于所有查询。URL 里设备写单个 `f_device=`（后端仍支持重复的 `f_device` → `filter.Vals` → `col IN (...)`，前端 2026-11-27 改单选后只发一个；老的多选链接只认第一个值）；清空时写 `dev=all` / `sub=all`，否则刷新又会套上默认值。
 - **默认值**：首次访问且 URL 没带 `f_device` / `f_sub` 时，用 `/api/health` 的 `device` / `sub`（本机设备 + 当前订阅）填上；改过选择后以 URL 为准。
 - **「本机」/「当前」标签**：两个下拉里，`/api/health` 报的 `device` 标「本机」、`sub` 标「当前」。`loadHealth()` 在每次打开下拉时都重新取一次（切订阅后不用刷新页面），`applyDefaults()` 只在启动时拿它填默认值；某个名字在当前时间窗口没流量也会补一行，保证标签总能看见。
 - `currentDim()`：顶层返回 `picked`；下钻后时间桶（`day`/`week`/`month`）→ `picked`、`host` → `proc`、其余 → `host`；`canDrill()` 是 `trail.length < 3`。
 - **面包屑 = 下钻过滤器**：点某项 `trail.slice(0, i)`（移除该项及之后）。别改成 `slice(0, i + 1)`，那样点最后一项是空操作。
-- **时间桶不吃时间范围**（2026-11-30 改）：`isBucketView()`（`picked` 或 trail 里有 `day`/`week`/`month`）为真时 `range()` 返回 `{start: 0, end: now}`（全部历史），并且整个「时间范围」控件 `#range-ctl` 直接隐藏，统计条显示「全部历史」。其它维度仍是 `hours` 滚动窗口。之前那套「按天时把 hours 换算成整天数 + 置灰 1/6 小时」已经删了——同一个控件两种含义，容易被读成「按天」和「时间范围」两个互相矛盾的区间。
+- **时间范围是日历预设，不是滚动小时**（2026-11-30 改）：`rangeKey` → `r=1h|today|week|month|lastmonth|30d`，默认 `month`（因为机场订阅每月 1 号重置，看「本月」才有意义）。`range()` 里 `month` = 本地 1 号 0 点到现在、`lastmonth` = 上个月整月（end 是本月 1 号 -1ms）、`today` = 本地 0 点、`week` = 本周一 0 点（和 ISO 周一致）。老链接的 `?h=` 仍兼容（1/6→`1h`，24→`today`，其余→`30d`），`writeState()` 只写 `r`。
+- **时间桶不吃时间范围**（2026-11-30 改）：`isBucketView()`（`picked` 或 trail 里有 `day`/`week`/`month`）为真时 `range()` 返回 `{start: 0, end: now}`（全部历史），并且整个「时间范围」控件 `#range-ctl` 直接隐藏，统计条显示「全部历史」。其它维度按上面的 `r` 预设。之前那套「按天时把 hours 换算成整天数 + 置灰 1/6 小时」已经删了——同一个控件两种含义，容易被读成「按天」和「时间范围」两个互相矛盾的区间。
 - 下拉选项来自 `/api/aggregate?dimension=device|sub`，并且**跳过该维度自己的过滤**（否则选完 A 设备，菜单里就只剩 A）。「设备」下拉还额外跳过订阅过滤：设备是物理机器，不属于某个订阅（2026-11-27 加，`filtersQS` 里 `skip !== 'device'` 那句）。
 
 ## 本地开发
