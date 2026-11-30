@@ -200,6 +200,9 @@ sh.Run """" & exe & """" & _
 | 改了 `web/index.html` 没变化 | 页面是 `//go:embed` 进 exe 的，必须重新 `go build` 并重启；Windows 上 exe 被占用会编译失败，先 `Stop-Process -Name clash-proc-monitor` |
 | 18081 打不开 | 进程没起来；或面板只监听 `127.0.0.1`，不能从局域网别的机器访问（设计如此，没有鉴权） |
 
+> 还有一件事不在这份文档里：**Clash Verge 的直连规则**（省额度用，比如 JetBrains 插件市场、`opencode.ai`）。
+> 每台机器、每个订阅都要单独配，步骤见 `docs/clash-direct-rules.md`。
+
 ---
 
 ## 9. 安全提醒

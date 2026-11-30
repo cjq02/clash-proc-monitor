@@ -145,18 +145,22 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 ## 分流规则（大流量走直连）
 
-2026-11-27 加的直连规则放在 Clash Verge 的「规则」扩展里，每个订阅 profile 各一份：
+规则放在 Clash Verge 的「规则」扩展里，**每个订阅 profile 各一份**。换机器 / 换订阅都要单独配，
+**完整操作手册（给 agent 的逐步命令 + 验证 + 回滚 + 踩坑）：`docs/clash-direct-rules.md`**。
+
+A 机（CJQ-LAPTOP）当前对应关系：
 
 | 订阅 | 文件 |
 |---|---|
 | trojanflare（当前） | `profiles/r8NQiTBofWqV.yaml` |
 | xsus | `profiles/rl8bGW8gdCgl.yaml` |
 
-内容是 `prepend` 列表：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` → `DIRECT`。
+`prepend` 里现有：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` / `www.workbuddy.ai` / `w.hcaptcha.com` / `91.189.91.157:123` / `downloads.marketplace.jetbrains.com`（2026-11-30 加，Qoder 插件整包更新一次 318MB）。**以文件为准，别照抄这份列表到别的机器。**
 
-- **怎么挑域名**：先用 mihomo 的 `/proxies/DIRECT/delay?url=https://<域名>/` 探直连可达性。实测 `binance.com`、`google.com`、`chatgpt.com`、`telegram` 直连不通，加进去只会更慢
-- **直连的代价**：本机直连 CF 下载 ~1.7 MB/s、上传 ~3.1 MB/s，走新加坡节点是 ~10 MB/s / ~7.2 MB/s。省额度但慢 2~6 倍，`opencode.ai`（占 80% 流量）是拿速度换额度
-- **怎么生效**：mihomo 以服务运行，`PUT /configs` 的 `path` 受 SAFE_PATHS 限制（只放行 `C:\ProgramData\clash-verge-service\users\<hash>\runtime`），得把整份配置塞进请求体 `{"payload": "<yaml 全文>"}` 热加载；或者重启 Clash Verge 让它重新生成运行时配置
+- **怎么挑域名**：先用 mihomo 的 `/proxies/DIRECT/delay?url=https://<域名>/` 探直连可达性。实测 `binance.com`、`google.com`、`chatgpt.com`、`telegram`、`download.jetbrains.com` 直连不通，加进去只会更慢
+- **直连的代价**：本机直连 CF 下载 ~1.7 MB/s、上传 ~3.1 MB/s，走新加坡节点是 ~10 MB/s / ~7.2 MB/s。JetBrains 市场 CDN 直连只有 0.2~0.6 MB/s（318MB 约 9 分钟，走代理约 30 秒）。省额度但慢 2~6 倍，`opencode.ai`（占 80% 流量）是拿速度换额度
+- **怎么生效**：mihomo 以服务运行，运行时配置是 Clash Verge **启动时**生成的。改完 YAML 不会自动重载；`PUT /configs` 的 `path` 受 SAFE_PATHS 限制（只放行 `C:\ProgramData\clash-verge-service\users\<hash>\runtime`），塞整份 `payload` 热加载会重置分组选择。**正确做法：改文件 → 重启 `clash-verge.exe`**（断流几秒），详见手册第 4 步
+- **CJQ-HOME 待办（2026-11-30）**：B 机还没这套规则（至少 `downloads.marketplace.jetbrains.com` 要加），照 `docs/clash-direct-rules.md` 走一遍。注意 B 机的 profile uid / 规则扩展文件名和 A 机不同，必须现读；改完用 `/rules` + `/connections` 两层验证
 
 ## 坑
 
