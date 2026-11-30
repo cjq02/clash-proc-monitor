@@ -112,6 +112,66 @@ func TestIngestPrimesBaseline(t *testing.T) {
 	}
 }
 
+func TestSeriesStep(t *testing.T) {
+	from, to := int64(1_800_000_000), int64(1_800_000_000)+3600
+	if got := seriesStep(0, from, to); got != 300 {
+		t.Errorf("默认粒度 = %d, want 300", got)
+	}
+	if got := seriesStep(30, from, to); got != 60 {
+		t.Errorf("小于 1 分钟要抬到 60，得到 %d", got)
+	}
+	if got := seriesStep(90, from, to); got != 60 {
+		t.Errorf("90 秒要对齐到整分钟，得到 %d", got)
+	}
+	// 30 天用 1 分钟会被放大到不超过 maxSeriesBuckets 根
+	month := seriesStep(60, from, from+30*86400)
+	if n := 30 * 86400 / month; n > maxSeriesBuckets {
+		t.Errorf("30 天粒度 %d 会产生 %d 根柱，超过上限 %d", month, n, maxSeriesBuckets)
+	}
+	if got := seriesStep(10*86400, from, to); got != maxSeriesStep {
+		t.Errorf("粒度上限 = %d, want %d", got, maxSeriesStep)
+	}
+}
+
+func TestFoldSeries(t *testing.T) {
+	const from = int64(1_800_000_000)
+	rows := []row{
+		{Minute: from, Chain: "节点-倍率:2", Up: 100, Down: 200},
+		{Minute: from + 120, Chain: "DIRECT", Up: 10, Down: 20},
+		{Minute: from + 240, Chain: "节点-倍率:1", Up: 1, Down: 2},
+		{Minute: from + 3600, Chain: "节点-倍率:1", Up: 9, Down: 9}, // 落在桶外，丢弃
+	}
+	pts := foldSeries(rows, nil, false, false, from, 120, 3)
+	if len(pts) != 3 {
+		t.Fatalf("点数 = %d, want 3", len(pts))
+	}
+	if pts[0].TS != from || pts[1].TS != from+120 || pts[2].TS != from+240 {
+		t.Errorf("时间戳不对: %+v", pts)
+	}
+	// 桶 0：代理 100/200，桶 1：直连 10/20（直连不算 proxy），桶 2：代理 1/2
+	if pts[0].Up != 100 || pts[0].ProxyUp != 100 || pts[1].Up != 10 || pts[1].ProxyUp != 0 || pts[2].Up != 1 {
+		t.Errorf("分桶结果不对: %+v", pts)
+	}
+
+	// 仅代理：直连那个桶应该变空
+	only := foldSeries(rows, nil, true, false, from, 120, 3)
+	if only[1].Up != 0 {
+		t.Errorf("exclude_direct 没生效: %+v", only[1])
+	}
+
+	// 倍率折算：桶 0 的 100/200 乘 2
+	weighted := foldSeries(rows, nil, false, true, from, 120, 3)
+	if weighted[0].Up != 200 || weighted[0].Down != 400 {
+		t.Errorf("倍率没乘上: %+v", weighted[0])
+	}
+
+	// 过滤器：只看 DIRECT
+	filtered := foldSeries(rows, []filter{{Dim: "chain", Vals: []string{"DIRECT"}}}, false, false, from, 120, 3)
+	if filtered[0].Up != 0 || filtered[1].Up != 10 {
+		t.Errorf("过滤没生效: %+v", filtered)
+	}
+}
+
 func TestMultiplierOf(t *testing.T) {
 	cases := []struct {
 		chain string

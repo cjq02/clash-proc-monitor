@@ -463,13 +463,8 @@ func multiplierOf(chain string) float64 {
 	return v
 }
 
-func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
-	col, ok := columnOf[dim]
-	if isBucket(dim) {
-		col = bucketExpr(dim)
-	} else if !ok {
-		col = "host"
-	}
+// buildWhere 拼出 [from,to] + 过滤器的 WHERE 子句（query / series 共用）。
+func buildWhere(from, to int64, filters []filter, excludeDirect bool) (string, []any) {
 	where := []string{"ts >= ?", "ts <= ?"}
 	args := []any{from, to}
 	if excludeDirect {
@@ -489,7 +484,17 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 		}
 		where = append(where, inExpr(fc, f.Vals, &args))
 	}
-	cond := strings.Join(where, " AND ")
+	return strings.Join(where, " AND "), args
+}
+
+func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
+	col, ok := columnOf[dim]
+	if isBucket(dim) {
+		col = bucketExpr(dim)
+	} else if !ok {
+		col = "host"
+	}
+	cond, args := buildWhere(from, to, filters, excludeDirect)
 	w := "1"
 	if weighted {
 		w = multExpr
@@ -532,6 +537,43 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 		})
 	}
 	return items, up.Int64, down.Int64, false, rows.Err()
+}
+
+// series 按 step 秒把分钟行折叠成柱子；代理和直连分开返回，前端分两层堆叠。
+func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from, to, step int64, n int) ([]seriesPoint, error) {
+	cond, args := buildWhere(from, to, filters, excludeDirect)
+	w := "1"
+	if weighted {
+		w = multExpr
+	}
+	q := `SELECT (ts - ?) DIV ? AS b,
+		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN up ELSE 0 END),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN down ELSE 0 END),0)) AS SIGNED)
+		FROM traffic_minute WHERE ` + cond + ` GROUP BY b ORDER BY b`
+	rows, err := m.db.Query(q, append([]any{from, step}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	pts := make([]seriesPoint, n)
+	for i := range pts {
+		pts[i].TS = from + int64(i)*step
+	}
+	for rows.Next() {
+		var b, pu, pd, du, dd int64
+		if err := rows.Scan(&b, &pu, &pd, &du, &dd); err != nil {
+			return nil, err
+		}
+		if b < 0 || int(b) >= n {
+			continue
+		}
+		pts[b].ProxyUp, pts[b].ProxyDown = pu, pd
+		pts[b].Up, pts[b].Down = pu+du, pd+dd
+	}
+	return pts, rows.Err()
 }
 
 // ---- aggregation over rows (JSONL / memory path) ----
@@ -650,6 +692,82 @@ func sumRows(rows []row, weighted bool) (up, down int64) {
 		down += r.Down
 	}
 	return
+}
+
+// ---- 时间序列（面板的柱状图） ----
+
+// seriesPoint 是一根柱子：TS 是桶起点（秒），Up/Down 含直连，
+// ProxyUp/ProxyDown 只算走代理的部分（额度只算这个口径）。
+type seriesPoint struct {
+	TS        int64 `json:"t"`
+	Up        int64 `json:"up"`
+	Down      int64 `json:"down"`
+	ProxyUp   int64 `json:"proxy_up"`
+	ProxyDown int64 `json:"proxy_down"`
+}
+
+const (
+	minSeriesStep    = 60    // 最细一分钟一根柱
+	maxSeriesStep    = 86400 // 再粗就到一天了
+	maxSeriesBuckets = 1200  // 前端画不了那么多柱，超了就自动放粗
+)
+
+// seriesStep 把请求粒度规整到整分钟，并保证柱子数量不超过 maxSeriesBuckets。
+func seriesStep(step, from, to int64) int64 {
+	if step <= 0 {
+		step = 300
+	}
+	step = step / minSeriesStep * minSeriesStep
+	if step < minSeriesStep {
+		step = minSeriesStep
+	}
+	if span := to - from; span > 0 {
+		if need := span / maxSeriesBuckets / minSeriesStep * minSeriesStep; need > step {
+			step = need
+		}
+	}
+	if step > maxSeriesStep {
+		step = maxSeriesStep
+	}
+	return step
+}
+
+// foldSeries 把分钟行折叠成固定长度的柱子序列；from 必须是 step 的整数倍
+// （handler 里先对齐过），这样和 MySQL 的 (ts - from) DIV step 完全一致。
+func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from, step int64, n int) []seriesPoint {
+	pts := make([]seriesPoint, n)
+	if n <= 0 || step <= 0 {
+		return pts
+	}
+	for i := range pts {
+		pts[i].TS = from + int64(i)*step
+	}
+	for _, r := range rows {
+		if !matchFilters(r, filters) {
+			continue
+		}
+		direct := strings.EqualFold(r.Chain, "DIRECT")
+		if excludeDirect && direct {
+			continue
+		}
+		up, down := r.Up, r.Down
+		if weighted {
+			if m := multiplierOf(r.Chain); m != 1 {
+				up, down = int64(float64(up)*m), int64(float64(down)*m)
+			}
+		}
+		i := int((r.Minute - from) / step)
+		if i < 0 || i >= n {
+			continue
+		}
+		pts[i].Up += up
+		pts[i].Down += down
+		if !direct {
+			pts[i].ProxyUp += up
+			pts[i].ProxyDown += down
+		}
+	}
+	return pts
 }
 
 // ---- subscription name resolver ----
@@ -832,21 +950,9 @@ func main() {
 		}
 	}()
 
-	// queryFn answers one aggregation request.
-	type result struct {
-		items     []aggItem
-		up, down  int64
-		truncated bool
-	}
-	queryFn := func(dim string, filters []filter, exclude, weighted bool, from, to int64, limit int) result {
-		if my != nil {
-			items, up, down, trunc, err := my.query(dim, filters, exclude, weighted, from, to, limit)
-			if err != nil {
-				log.Printf("query error: %v", err)
-				return result{}
-			}
-			return result{items, up, down, trunc}
-		}
+	// rowsFn 取 [from,to] 的分钟级原始行：cutoff 之前读 JSONL 历史，之后读内存桶。
+	// queryFn / seriesFn 共用，保证表格和曲线是同一份数据。
+	rowsFn := func(from, to int64) ([]row, bool) {
 		cut2 := agg.cutoff()
 		var rows []row
 		truncated := false
@@ -866,6 +972,25 @@ func main() {
 		if to >= memFrom {
 			rows = append(rows, agg.rowsInRange(memFrom, to)...)
 		}
+		return rows, truncated
+	}
+
+	// queryFn answers one aggregation request.
+	type result struct {
+		items     []aggItem
+		up, down  int64
+		truncated bool
+	}
+	queryFn := func(dim string, filters []filter, exclude, weighted bool, from, to int64, limit int) result {
+		if my != nil {
+			items, up, down, trunc, err := my.query(dim, filters, exclude, weighted, from, to, limit)
+			if err != nil {
+				log.Printf("query error: %v", err)
+				return result{}
+			}
+			return result{items, up, down, trunc}
+		}
+		rows, truncated := rowsFn(from, to)
 		if exclude {
 			rows = dropDirect(rows)
 		}
@@ -875,6 +1000,16 @@ func main() {
 		}
 		up, down := sumRows(rows, weighted)
 		return result{items, up, down, truncated}
+	}
+
+	// seriesFn answers one /api/series request（柱状图的数据点）.
+	seriesFn := func(filters []filter, exclude, weighted bool, from, to, step int64, n int) ([]seriesPoint, bool, error) {
+		if my != nil {
+			pts, err := my.series(filters, exclude, weighted, from, to, step, n)
+			return pts, false, err
+		}
+		rows, tr := rowsFn(from, to)
+		return foldSeries(rows, filters, exclude, weighted, from, step, n), tr, nil
 	}
 
 	index, _ := webFS.ReadFile("web/index.html")
@@ -945,6 +1080,30 @@ func main() {
 			"filters": filters,
 			"upload":  res.up, "download": res.down, "total": res.up + res.down,
 			"truncated": res.truncated, "items": res.items,
+		})
+	})
+
+	// /api/series 给面板柱状图用：按 step 秒返回固定长度的桶（空桶也返回，
+	// 缺数据的时间段在图上就是一片空白，不会被连成一条假线）。
+	mux.HandleFunc("/api/series", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		from, to := parseRange(q)
+		stepReq, _ := strconv.ParseInt(q.Get("step"), 10, 64)
+		step := seriesStep(stepReq, from, to)
+		from = from / step * step // 对齐桶边界，和 SQL 里的 (ts - from) DIV step 一致
+		exclude := isTrue(q.Get("exclude_direct"))
+		weighted := isTrue(q.Get("weighted"))
+		filters := parseFilters(q)
+		n := int((to-from)/step) + 1
+		pts, truncated, err := seriesFn(filters, exclude, weighted, from, to, step, n)
+		if err != nil {
+			http.Error(w, "series: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{
+			"start": from, "end": to, "step": step, "buckets": n,
+			"exclude_direct": exclude, "weighted": weighted,
+			"truncated": truncated, "points": pts,
 		})
 	})
 

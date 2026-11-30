@@ -168,6 +168,39 @@
   td.empty { text-align: center; color: var(--dim); padding: 40px 16px; }
   td.error { text-align: center; color: #ff7b72; padding: 40px 16px; }
 
+  /* ---- 柱状图（当天曲线） ---- */
+  .chart-card .card-head { padding-bottom: 4px; }
+  .chart-wrap { position: relative; padding: 2px 14px 8px; }
+  #chart { display: block; width: 100%; height: 176px; }
+  #chart text { fill: var(--dim); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  #chart .grid { stroke: #1c242e; stroke-width: 1; }
+  #chart .bar-proxy { fill: url(#gProxy); }
+  #chart .bar-direct { fill: #3a4553; }
+  #chart .hover-line { stroke: #6aa8ff; stroke-width: 1; opacity: .5; }
+  #chart .hover-cap { fill: #6aa8ff; opacity: .12; }
+  .legend { display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 11.5px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .legend i.proxy { background: linear-gradient(180deg, #5c9dff, #2a5fd0); }
+  .legend i.direct { background: #3a4553; }
+  #chart-scale.on { background: #16233a; border-color: #2b4a7a; color: var(--accent-text); }
+  .chart-empty {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--dim); font-size: 12.5px;
+  }
+  .chart-empty[hidden] { display: none; }
+  .chart-tip {
+    position: absolute; z-index: 5; pointer-events: none; transform: translate(-50%, 0);
+    background: #0b1016f2; border: 1px solid #2a3644; border-radius: 8px; padding: 6px 9px;
+    font-size: 11.5px; line-height: 1.6; color: #cfd8e3; white-space: nowrap;
+    box-shadow: 0 8px 24px #0008;
+  }
+  .chart-tip[hidden] { display: none; }
+  .chart-tip b { color: var(--text); font-weight: 600; }
+  .chart-tip .k { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+  .chart-tip .k.proxy { background: #5c9dff; }
+  .chart-tip .k.direct { background: #55606f; }
+
   @media (max-width: 780px) {
     .wrap { padding: 18px 12px 32px; }
     header { flex-direction: column; gap: 6px; }
@@ -256,6 +289,25 @@
     <span class="note" id="s-note"></span>
     <span class="window" id="s-window"></span>
     <div class="quota-row" id="s-quota" hidden></div>
+  </section>
+
+  <section class="card chart-card" id="chart-card">
+    <div class="card-head">
+      <h2>流量曲线</h2>
+      <span class="hint" id="chart-hint"></span>
+      <div class="head-actions">
+        <div class="legend">
+          <span><i class="proxy"></i>代理</span>
+          <span><i class="direct"></i>直连</span>
+        </div>
+        <button id="chart-scale" class="ghost" title="一次大下载（比如拉镜像）会把其它柱子压扁，开这个用平方根缩放看趋势">√ 压缩</button>
+      </div>
+    </div>
+    <div class="chart-wrap" id="chart-wrap">
+      <svg id="chart" role="img" aria-label="按时间分桶的流量柱状图"></svg>
+      <div class="chart-empty" id="chart-empty" hidden>这段时间没有数据</div>
+      <div class="chart-tip" id="chart-tip" hidden></div>
+    </div>
   </section>
 
   <section class="card">
@@ -598,8 +650,238 @@ function renderQuota() {
   el.title = '口径：仅代理流量，按节点倍率折算；周期由服务端 -reset-tz 决定';
 }
 
+// ---- 柱状图 ----
+// 每个预设对应的柱子粒度（秒）：1 小时看分钟，今天 10 分钟，本周 1 小时，本月 4 小时。
+// 这样每种范围的柱子都在 200 根以内，柱宽够看得清；后端还会按“最多 1200 根”再兜底放大。
+const CHART_STEP = { '1h': 60, today: 600, week: 3600, month: 14400, lastmonth: 14400, '30d': 14400 };const STEP_NAMES = {
+  60: '1 分钟', 120: '2 分钟', 300: '5 分钟', 600: '10 分钟', 900: '15 分钟', 1200: '20 分钟',
+  1800: '30 分钟', 3600: '1 小时', 7200: '2 小时', 14400: '4 小时', 21600: '6 小时',
+  43200: '12 小时', 86400: '1 天'
+};
+let chartData = null;
+let chartSqrt = null;        // null = 自动（尖峰明显时压缩），true/false = 手动
+let chartSpiky = false;
+let chartHintBase = '';
+
+const stepName = s => STEP_NAMES[s] || Math.round(s / 60) + ' 分钟';
+// 纵轴压缩是自动还是手动，按钮和提示都得跟着变
+const chartUseSqrt = () => (chartSqrt === null ? chartSpiky : chartSqrt);
+function updateChartHint() {
+  $('chart-hint').textContent = chartHintBase + (chartUseSqrt() ? ' · 纵轴 √ 压缩' : '');
+  $('chart-scale').classList.toggle('on', chartUseSqrt());
+}
+
+// “今天”把 x 轴铺满 24 小时，柱子从左往右长出来；其它预设用实际窗口。
+function chartRange() {
+  const r = range();
+  return rangeKey === 'today' ? { start: r.start, end: r.start + DAY_MS } : r;
+}
+
+async function loadSeries() {
+  if (isBucketView()) {                      // 按天/周/月是时间桶视图，不画曲线
+    $('chart-card').hidden = true;
+    $('chart-tip').hidden = true;
+    return;
+  }
+  $('chart-card').hidden = false;
+  const r = chartRange();
+  const step = CHART_STEP[rangeKey] || 300;
+  const url = `/api/series?start=${r.start}&end=${r.end}&step=${step}`
+    + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    chartData = await resp.json();
+    let peak = 0, peakT = 0;
+    for (const p of chartData.points) {
+      const t = p.up + p.down;
+      if (t > peak) { peak = t; peakT = p.t; }
+    }
+    // 一次大下载（比如拉镜像）能把别的柱子压成一条线：峰值远超中位数就自动压缩纵轴
+    const nz = chartData.points.map(p => p.up + p.down).filter(v => v > 0).sort((a, b) => a - b);
+    const mid = nz.length ? nz[Math.floor(nz.length / 2)] : 0;
+    chartSpiky = nz.length >= 4 && peak > 8 * Math.max(mid, 1);
+    chartHintBase = `${stepName(chartData.step)}/柱 · ${excludeDirect ? '仅代理' : '代理 + 直连'}`
+      + (weighted ? ' · 已折算倍率' : '')
+      + (peak > 0 ? ` · 峰值 ${fmtTime(peakT * 1000).slice(-5)} ${fmt(peak)}` : '');
+    updateChartHint();
+    drawChart();
+  } catch (e) {
+    chartHintBase = '曲线加载失败：' + e.message;
+    chartSpiky = false;
+    $('chart-hint').textContent = chartHintBase;
+    $('chart-scale').classList.remove('on');
+    chartData = null;
+    drawChart();
+  }
+}
+
+// 刻度步长按「显示单位」取 1/2/2.5/5 × 10^k，标签才是 2 MB / 100 MB 这种整数
+// （直接在字节上取整会得到 1.91 MB、3.81 MB 这种读数）
+const TRAFFIC_UNITS = [[1, 'B'], [1024, 'KB'], [1024 ** 2, 'MB'], [1024 ** 3, 'GB'], [1024 ** 4, 'TB']];
+
+function niceStep(v) {
+  let unit = 1;
+  for (const [u] of TRAFFIC_UNITS) { if (v >= u) unit = u; }
+  const n = v / unit;
+  const p = Math.pow(10, Math.floor(Math.log10(Math.max(n, 1))));
+  const step = ([1, 2, 2.5, 5, 10].find(x => n <= x * p) || 10) * p * unit;
+  return { step, unit };
+}
+
+// 整条 y 轴用同一个单位，否则会出现 1000 MB 和 1.95 GB 并排
+function axisLabel(v, unit) {
+  const name = TRAFFIC_UNITS.find(([u]) => u === unit)[1];
+  const n = v / unit;
+  const s = n >= 100 ? n.toFixed(0) : n >= 10 ? (Number.isInteger(n) ? n.toFixed(0) : n.toFixed(1))
+    : String(Math.round(n * 10) / 10);
+  return s + ' ' + name;
+}
+
+function tickText(ms) {
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  const spanDays = chartData ? (chartData.end - chartData.start) / 86400 : 0;
+  if (spanDays > 2) return `${d.getMonth() + 1}-${p(d.getDate())}`;
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function drawChart() {
+  const svg = $('chart');
+  const wrap = $('chart-wrap');
+  const tip = $('chart-tip');
+  tip.hidden = true;
+
+  const pts = chartData && chartData.points ? chartData.points : [];
+  const hasData = pts.some(p => p.up || p.down);
+  $('chart-empty').hidden = hasData;
+  if (!pts.length || !wrap.clientWidth) { svg.innerHTML = ''; return; }
+
+  const W = Math.max(320, wrap.clientWidth - 28);
+  const H = 176;
+  const pad = { l: 54, r: 10, t: 10, b: 22 };
+  const pw = W - pad.l - pad.r;
+  const ph = H - pad.t - pad.b;
+  const n = pts.length;
+  const bw = pw / n;
+  const baseY = pad.t + ph;
+  let top = 0;
+  for (const p of pts) top = Math.max(top, p.up + p.down);
+  const stepY = niceStep(top / 4);
+  const ymax = stepY.step * 4;
+  const sq = v => (chartUseSqrt() ? Math.sqrt(v) : v);   // √ 压缩时压一下尖峰
+  const y = v => baseY - (sq(v) / sq(ymax)) * ph;
+  const out = [];
+
+  out.push(`<defs><linearGradient id="gProxy" x1="0" y1="0" x2="0" y2="1">`
+    + `<stop offset="0" stop-color="#5c9dff"/><stop offset="1" stop-color="#2a5fd0"/></linearGradient></defs>`);
+
+  // y 轴：0 → ymax 分 4 格（√ 压缩时格子间距不相等，数值仍是等距的）
+  for (let i = 0; i <= 4; i++) {
+    const v = stepY.step * i, yy = y(v);
+    out.push(`<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}"/>`);
+    out.push(`<text x="${pad.l - 7}" y="${yy + 3.5}" text-anchor="end">${i === 0 ? '0' : axisLabel(v, stepY.unit)}</text>`);
+  }
+  // x 轴：最多 7 个刻度
+  const xt = Math.min(6, n - 1);
+  for (let i = 0; i <= xt; i++) {
+    const idx = Math.round(i * (n - 1) / xt);
+    out.push(`<text x="${pad.l + idx * bw + bw / 2}" y="${H - 6}" text-anchor="middle">`
+      + tickText(pts[idx].t * 1000) + `</text>`);
+  }
+  // 柱子：直连在下（灰），代理在上（蓝），堆叠
+  const gap = bw > 8 ? 2 : bw > 4 ? 1 : 0.4;
+  const rx = bw > 6 ? 1.5 : 0;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const total = p.up + p.down, proxy = p.proxy_up + p.proxy_down;
+    if (!total) continue;
+    const x = pad.l + i * bw + gap / 2;
+    const w = Math.max(1, bw - gap);
+    const tY = y(total);       // 柱顶
+    const dY = y(total - proxy); // 代理 / 直连的分界线（没有直连时就是基线）
+    const directH = baseY - dY;
+    const proxyH = dY - tY;
+    if (directH > 0.1) {
+      out.push(`<rect class="bar-direct" x="${x}" y="${dY}" width="${w}" height="${Math.max(0.5, directH)}" rx="${rx}"/>`);
+    }
+    if (proxyH > 0.1) {
+      out.push(`<rect class="bar-proxy" x="${x}" y="${tY}" width="${w}" height="${Math.max(0.5, proxyH)}" rx="${rx}"/>`);
+    }
+  }
+  // 悬停：一根竖线 + 整列高亮
+  out.push(`<g id="chart-hover" style="display:none">`
+    + `<rect class="hover-cap" x="0" y="${pad.t}" width="${bw}" height="${ph}"/>`
+    + `<line class="hover-line" x1="0" x2="0" y1="${pad.t}" y2="${baseY}"/></g>`);
+  out.push(`<rect id="chart-hit" x="${pad.l}" y="${pad.t}" width="${pw}" height="${ph}" fill="transparent"/>`);
+
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('width', W);
+  svg.setAttribute('height', H);
+  svg.innerHTML = out.join('');
+  bindChartHover(pad, bw, n, W);
+}
+
+function bindChartHover(pad, bw, n, W) {
+  const svg = $('chart');
+  const wrap = $('chart-wrap');
+  const tip = $('chart-tip');
+  const hover = svg.querySelector('#chart-hover');
+  const cap = hover.querySelector('rect');
+  const line = hover.querySelector('line');
+
+  const hide = () => { hover.style.display = 'none'; tip.hidden = true; };
+  const move = ev => {
+    const box = svg.getBoundingClientRect();
+    const x = (ev.clientX - box.left) * (W / box.width);
+    const i = Math.floor((x - pad.l) / bw);
+    if (i < 0 || i >= n) { hide(); return; }
+    const p = chartData.points[i];
+    const cx = pad.l + i * bw + bw / 2;
+    cap.setAttribute('x', pad.l + i * bw);
+    line.setAttribute('x1', cx);
+    line.setAttribute('x2', cx);
+    hover.style.display = '';
+
+    const t0 = p.t * 1000, t1 = t0 + chartData.step * 1000;
+    const total = p.up + p.down, proxy = p.proxy_up + p.proxy_down;
+    let html = `<b>${fmtTime(t0)}</b> – ${fmtTime(t1).slice(-5)}<br>`;
+    if (proxy > 0) html += `<span class="k proxy"></span>代理 <b>${fmt(proxy)}</b>`
+      + ` <span style="color:#7d8794">↑${fmt(p.proxy_up)} ↓${fmt(p.proxy_down)}</span><br>`;
+    if (total - proxy > 0) html += `<span class="k direct"></span>直连 <b>${fmt(total - proxy)}</b><br>`;
+    html += `合计 <b>${fmt(total)}</b>`;
+    tip.innerHTML = html;
+    tip.hidden = false;
+
+    // 提示框贴着柱子顶部，左右别超出卡片
+    const scale = svg.getBoundingClientRect().width / W;
+    const left = 14 + cx * scale;
+    const half = tip.offsetWidth / 2 + 4;
+    tip.style.left = Math.max(half, Math.min(wrap.clientWidth - half, left)) + 'px';
+    tip.style.top = '4px';
+  };
+
+  svg.querySelector('#chart-hit').addEventListener('mousemove', move);
+  svg.addEventListener('mouseleave', hide);
+}
+
+// 窗口宽度变了要重画（SVG 是按像素画的，不能只靠 CSS 缩放）
+let chartResizeTimer = null;
+window.addEventListener('resize', () => {
+  if (!chartData) return;
+  clearTimeout(chartResizeTimer);
+  chartResizeTimer = setTimeout(drawChart, 120);
+});
+
+$('chart-scale').onclick = () => {
+  chartSqrt = !chartUseSqrt();      // 第一次点击是手动关/开，之后一直按手动来
+  updateChartHint();
+  drawChart();
+};
+
 async function load() {
   await loadQuota();
+  loadSeries();          // 不 await：曲线慢一点不影响表格先出来
   const dim = currentDim();
   const r = range();
   const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=200`
