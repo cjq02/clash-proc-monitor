@@ -20,6 +20,7 @@
 | `mysqlStore` | 云端模式：批量 `INSERT ... ON DUPLICATE KEY UPDATE`，查询用 SQL `GROUP BY` |
 | `subResolver` | 读 Clash Verge `profiles.yaml` 的 `current`，映射成订阅名，30 秒缓存 |
 | `mihomo` | 极简 HTTP 客户端（Bearer 认证） |
+| `envName` / `loadEnvFile` / `applyEnvDefaults` | `.env` / `CPM_*` 配置：flag 没给的参数从环境变量补（见关键实现细节 7） |
 | `main` | 参数解析、轮询 goroutine、落盘 goroutine、HTTP 路由 |
 | `web/index.html` | 内嵌面板（`//go:embed`） |
 | `web/favicon.ico` | 内嵌图标，7 个尺寸（16/24/32/48/64/128/256，PNG 压缩条目），`/favicon.ico` 带 1 天缓存 |
@@ -39,6 +40,7 @@
 5e. **首轮只登记基线**：`aggregator.primed`，第一次 `ingest` 只写 `seen` 不计数。否则每次重启都会把启动前存活连接的**整段累计值**当成一轮增量，总量会被顶高一大截（实测一次重启能多出几十 MB）。
 5f. **采样间隔决定准确度**：`/connections` 只返回**当前存活**的连接，连接在两次轮询之间关掉就永久丢失。实测（限速 40MB 单连接 / 40×1MB 短连接）：3s 只抓到 3~10%，200ms 62%，100ms 88~93%，50ms 99%（代价 2.4% / 4.6% 单核 CPU）。所以默认 `100ms`，别随手调回 3s。长连接两种间隔都准（误差 <1%）。
 6. **零外部依赖**：不要轻易引第三方库，单二进制 + 无 CGO 是这个项目的卖点。
+7. **配置 = flag + 环境变量**（2026-11-30 加）：`loadEnvFile()` 读 dotenv（`KEY=VALUE`、`#` 注释、可带 `export `、去引号，**不覆盖已存在的环境变量**），`applyEnvDefaults()` 用 `flag.Visit` 找出没在命令行给的参数，再按 `CPM_<FLAG>`（`-mysql-dsn` → `CPM_MYSQL_DSN`；`-secret` 额外认 `MIHOMO_SECRET`）用 `f.Value.Set()` 填。顺序不能反：先 `flag.Parse()` 再读 `.env`（`-env-file` 要能改路径）再补默认值，所以**命令行 > 环境变量 / `.env` > 内置默认值**。`-env-file ""` 禁用。值不做 `%APPDATA%` / `$` 展开。别改成注册参数时用 `os.Getenv` 当默认值——那样 `-env-file` 就失效了（`-secret` 的旧写法是唯一例外）。
 
 ## 面板状态（web/index.html）
 
@@ -66,9 +68,12 @@ $env:Path = "$env:LOCALAPPDATA\Programs\go\bin;$env:Path"
 $env:GOPROXY = "https://goproxy.cn,direct"   # proxy.golang.org 不通时用这个
 go build -trimpath -o clash-proc-monitor.exe .
 
-# 运行（secret 从 ownclash 配置里取）
+# 运行（secret 从 ownclash 配置里取；也可以 Copy-Item .env.example .env 后直接裸跑）
 $env:MIHOMO_SECRET = "<secret>"
 .\clash-proc-monitor.exe -listen 127.0.0.1:18081 -interval 2s
+
+# 用 .env 跑（不设 -listen/-device 时全从文件来；命令行给了的仍然优先）
+.\clash-proc-monitor.exe -env-file "$env:TEMP\cpm-test.env"
 
 # 冒烟测试
 curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 3600)&end=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())&dimension=proc"

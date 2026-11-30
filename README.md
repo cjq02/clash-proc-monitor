@@ -55,11 +55,15 @@ go build -o clash-proc-monitor.exe .
 运行（PowerShell 7 `pwsh`；只有 5.1 的机器把 `pwsh` 换成 `powershell` 也能跑）：
 
 ```powershell
-# 简单方式：密钥放环境变量
+# 方式 1：.env（推荐日常用；变量名是 CPM_ + 参数名大写，模板见 .env.example）
+Copy-Item .env.example .env    # 改里面的 MIHOMO_SECRET / CPM_DEVICE 等
+.\clash-proc-monitor.exe       # 默认读工作目录的 .env，-env-file 可改路径
+
+# 方式 2：密钥放环境变量
 $env:MIHOMO_SECRET = "你的secret"
 .\clash-proc-monitor.exe
 
-# 或者全部走参数
+# 方式 3：全部走参数
 .\clash-proc-monitor.exe -mihomo http://127.0.0.1:9097 -secret "你的secret" -listen 127.0.0.1:18081
 ```
 
@@ -69,6 +73,7 @@ $env:MIHOMO_SECRET = "你的secret"
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
+| `-env-file` | `.env` | 启动时读取的 dotenv 文件；传空串 `-env-file ""` 可禁用 |
 | `-listen` | `127.0.0.1:18081` | Web 面板监听地址 |
 | `-mihomo` | `http://127.0.0.1:9097` | mihomo 外部控制器地址 |
 | `-secret` | `$MIHOMO_SECRET` | Bearer Token |
@@ -81,6 +86,10 @@ $env:MIHOMO_SECRET = "你的secret"
 | `-mysql-dsn` | 空 | MySQL DSN，填了就改用 MySQL 存储（见下） |
 | `-quota` | 空 | 月度额度（`500GB` / `1.5TB`，二进制单位），面板显示额度进度和预计耗尽日；不填则不显示 |
 | `-reset-tz` | `local` | 额度重置边界的时区：`local` / `UTC` / IANA 名称（如 `Asia/Shanghai`）。机场按 UTC 结算时填 `UTC` |
+
+**配置优先级：命令行参数 > 环境变量 / `.env` > 内置默认值。**每个参数都有同名环境变量，规则是 `CPM_` + 参数名大写、`-` 换成 `_`（`-mysql-dsn` → `CPM_MYSQL_DSN`，`-sub-file` → `CPM_SUB_FILE`）；`-secret` 额外兼容老名字 `MIHOMO_SECRET`。
+
+`.env` 是 dotenv（`KEY=VALUE`，`#` 注释，可带 `export `，值两侧引号会被去掉），只填空位——**已经 export 的变量不会被文件覆盖**，所以 `.env` 适合当默认值、临时测试再用参数盖掉。值按字面量处理，没有 `%APPDATA%` / `$HOME` 展开，路径请写绝对路径。`.env` 已在 `.gitignore` 里，模板是 `.env.example`。
 
 ## HTTP API
 
