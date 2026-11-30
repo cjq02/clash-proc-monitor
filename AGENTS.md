@@ -107,11 +107,16 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 ### 本机 A：CJQ-LAPTOP（Windows 用户 Lenovo）
 
 - 仓库 / 二进制：`D:\me\git\clash-proc-monitor\clash-proc-monitor.exe`
-- 设备名 `CJQ-LAPTOP`：机器原名 `LAPTOP-CJQ`，2026-11-27 改名后 `-device` 一并改掉，库里旧行用 `UPDATE traffic_minute SET device='CJQ-LAPTOP' WHERE device='LAPTOP-CJQ'` 回填（6377 行；`key_hash` 是生成列会自动重算，目标设备无行时不会冲突）
-- 自启：Startup 文件夹里的 `ClashProcMonitor.vbs`（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`），无窗口，运行时读上面两个密码文件拼 DSN。**没有计划任务**
-- 日志：vbs 不重定向，`run.out.log` / `run.err.log` 只是手动前台启动时留下的；要排查就临时前台跑一次
-- 重启：`Get-NetTCPConnection -LocalPort 18081 -State Listen` 找 PID → `Stop-Process` → `wscript.exe "<那个 vbs>"`
-- Startup 里另外两个条目（旧版 `ClashTrafficMonitor.vbs`、`Clash Verge.lnk`）在 2026-11-27 21:30 左右丢失且未恢复；现在只剩本项目的 vbs、`ClashTrafficSnapshot.vbs`、`Telegram.lnk`
+- 设备名 `CJQ-LAPTOP`：机器原名 `LAPTOP-CJQ`，2026-11-27 改名。`-device` 不在 exe 里，在启动脚本里，改名后必须手动同步
+- 自启：计划任务 `ClashProcMonitorAutostart`（用户 `Lenovo`，登录后延迟 20s），动作是
+  `powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\docs\clash-proc-monitor\autostart\launch-18081.ps1"`
+  - **`launch-18081.ps1` 里的 `-device` 是设备名的唯一来源**；改完要重启任务才生效
+  - 2026-11-27 21:20 由 `autostart\install.ps1` / `install.cmd` 安装，同时把 Startup 里的 `ClashProcMonitor.vbs`、`ClashTrafficMonitor.vbs`、`Clash Verge.lnk` 移到了 `autostart\backup-20261127-212013\`——**Startup 文件夹里已经没有本项目条目**，别再往那儿放 vbs，会和任务抢 18081
+  - 同一套还有 `ClashTrafficMonitorAutostart`（旧版 18888）、`ClashVergeAutostart`
+  - 任务的 principal 仍是旧机器名 `LAPTOP-CJQ\Lenovo`：现在能正常跑，但用 `install.ps1` 重注册可能报「账户名与安全标识间无任何映射」，届时用 `CJQ-LAPTOP\Lenovo` 重建
+- 日志：任务和 `launch-18081.ps1` 都不重定向输出，**没有日志文件**（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的，`data\` 下也没有 monitor.log）
+  - 看状态：`curl 127.0.0.1:18081/api/health`；看任务：`Get-ScheduledTaskInfo ClashProcMonitorAutostart`
+- 重启：`Stop-ScheduledTask ClashProcMonitorAutostart` → 按 18081 找 PID `Stop-Process` → `Start-ScheduledTask ClashProcMonitorAutostart`
 - mihomo secret 用 `D:\me\docs\traffic-monitor\secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
@@ -145,6 +150,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 - 端口 8080 / 18080 / 18888 在 A 机已被占用，测试用 **18081**
 - **改 `-device` 不会迁移历史**：库里旧行仍挂在旧名字下，面板会多出一台设备，需要 `UPDATE traffic_minute SET device=<新名> WHERE device=<旧名>` 回填；要避免主键冲突就先确认新名字下没有行
+- **改名后下拉里仍出现旧设备名**（2026-11-30 踩过）：一是 `launch-18081.ps1` / `install.ps1` 里的 `-device` 没改，重启后旧名字复活；二是库里残留旧名字的行。两者都要处理，处理完 `SELECT DISTINCT device` 应该只剩真实设备
 - **设备下拉不再受订阅过滤影响**（2026-11-27 修）：搜索设备列表时 `filtersQS('device')` 不带 `f_sub`，所以两台机器的 Clash Verge profile 名不同也不会互相隐藏。注意**表格本身**仍按当前选中的订阅过滤，想看某台机器在别的订阅下的流量还是要「订阅 → 全部」
 - 改 Merge 后不重启 Clash Verge 不生效（运行时配置是启动时生成的）
 - Windows 上 mihomo 以服务身份运行，进程名能读到；如果改成用户态运行，某些系统进程可能读不到，会落到 `unknown`
