@@ -26,6 +26,7 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
+	_ "time/tzdata"
 )
 
 //go:embed web/index.html web/favicon.ico
@@ -43,9 +44,9 @@ type metadata struct {
 }
 
 type conn struct {
-	ID       string   `json:"id"`
-	Upload   int64    `json:"upload"`
-	Download int64    `json:"download"`
+	ID       string `json:"id"`
+	Upload   int64  `json:"upload"`
+	Download int64  `json:"download"`
 	// Chains is the outbound chain: ["DIRECT"] for direct connections,
 	// ["<node>", "<group>"] when it goes through the proxy.
 	Chains   []string `json:"chains"`
@@ -749,6 +750,8 @@ func main() {
 	device := flag.String("device", "", "device name reported to the dashboard (default: hostname)")
 	subFile := flag.String("sub-file", "", "path to Clash Verge profiles.yaml to detect the active subscription")
 	dsn := flag.String("mysql-dsn", "", "MySQL DSN, e.g. user:pass@tcp(host:3306)/clash_traffic?parseTime=true")
+	quotaFlag := flag.String("quota", "", "monthly quota for the panel progress bar, e.g. 500GB / 1.5TB (binary units)")
+	resetTZ := flag.String("reset-tz", "local", "quota reset boundary timezone: local, UTC, or an IANA name like Asia/Shanghai")
 	flag.Parse()
 
 	devName := *device
@@ -760,6 +763,15 @@ func main() {
 		devName = "unknown"
 	}
 	subs := &subResolver{path: *subFile}
+
+	quota, err := parseQuota(*quotaFlag)
+	if err != nil {
+		log.Fatalf("quota: %v", err)
+	}
+	resetLoc, err := resetLocation(*resetTZ)
+	if err != nil {
+		log.Fatalf("reset-tz: %v", err)
+	}
 
 	agg := newAggregator(*retain)
 	mi := &mihomo{base: strings.TrimRight(*api, "/"), secret: *secret, hc: &http.Client{Timeout: 8 * time.Second}}
@@ -777,6 +789,9 @@ func main() {
 		log.Printf("storage: mysql")
 	} else {
 		log.Printf("storage: jsonl (%s)", *dir)
+	}
+	if quota > 0 {
+		log.Printf("quota: %.1f GB, resets on the 1st, tz=%s", float64(quota)/(1<<30), resetLoc)
 	}
 
 	go func() {
@@ -888,6 +903,31 @@ func main() {
 			"ok": true, "device": devName, "sub": subs.get(), "storage": storage,
 			"mihomo": mi.base, "time": time.Now().Format(time.RFC3339),
 			"memory_cutoff": agg.cutoff(),
+			"quota":         quota, "reset_tz": resetLoc.String(),
+		})
+	})
+
+	// /api/quota 只算「当前计费周期」（按 reset-tz 的每月 1 号 0 点起），
+	// 面板的额度进度条和「本月 / 上月」预设都用它给的边界。
+	mux.HandleFunc("/api/quota", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		from, end, prev := periodBounds(now, resetLoc)
+		next := time.Unix(from, 0).In(resetLoc).AddDate(0, 1, 0).Unix()
+		up, down := int64(0), int64(0)
+		if quota > 0 {
+			var filters []filter
+			if sub := r.URL.Query().Get("f_sub"); sub != "" {
+				filters = append(filters, filter{Dim: "sub", Vals: []string{sub}})
+			}
+			// 额度只算代理流量（DIRECT 不消耗订阅），并按节点倍率折算
+			res := queryFn("sub", filters, true, true, from, end, 0)
+			up, down = res.up, res.down
+		}
+		writeJSON(w, map[string]any{
+			"quota": quota, "used": up + down, "up": up, "down": down,
+			"start": from, "end": end, "prev_start": prev, "next_start": next,
+			"reset_tz": resetLoc.String(), "sub": r.URL.Query().Get("f_sub"),
+			"weighted": true,
 		})
 	})
 
@@ -903,7 +943,7 @@ func main() {
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude, "weighted": weighted,
 			"filters": filters,
-			"upload": res.up, "download": res.down, "total": res.up + res.down,
+			"upload":  res.up, "download": res.down, "total": res.up + res.down,
 			"truncated": res.truncated, "items": res.items,
 		})
 	})
@@ -1004,6 +1044,54 @@ func dimOrDefault(d string) string {
 		return d
 	}
 	return "host"
+}
+
+// ---- quota ----
+
+// parseQuota parses "500GB" / "1.5TB" / "123456789" into bytes. Units are binary.
+func parseQuota(s string) (int64, error) {
+	s = strings.TrimSpace(strings.ToUpper(s))
+	if s == "" {
+		return 0, nil
+	}
+	mult := int64(1)
+	for _, u := range []struct {
+		suffix string
+		mult   int64
+	}{
+		{"TB", 1 << 40}, {"GB", 1 << 30}, {"MB", 1 << 20}, {"KB", 1 << 10}, {"B", 1},
+	} {
+		if strings.HasSuffix(s, u.suffix) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, u.suffix))
+			mult = u.mult
+			break
+		}
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("bad quota %q", s)
+	}
+	return int64(v * float64(mult)), nil
+}
+
+// resetLocation 解析 -reset-tz：local / UTC / IANA 名称。
+func resetLocation(name string) (*time.Location, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "local":
+		return time.Local, nil
+	case "utc":
+		return time.UTC, nil
+	default:
+		return time.LoadLocation(strings.TrimSpace(name))
+	}
+}
+
+// periodBounds 返回当前计费周期的起止（unix 秒）和上一个周期的起点。
+// 周期按 loc 时区的每月 1 号 0 点切分，因为机场订阅也是那时重置。
+func periodBounds(now time.Time, loc *time.Location) (start, end, prevStart int64) {
+	y, m, _ := now.In(loc).Date()
+	first := time.Date(y, m, 1, 0, 0, 0, 0, loc)
+	return first.Unix(), now.Unix(), first.AddDate(0, -1, 0).Unix()
 }
 
 func isTrue(s string) bool {

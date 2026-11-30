@@ -126,6 +126,12 @@
   .stat b { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .stat.total b { color: #7fb2ff; }
   .window { margin-left: auto; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .quota-row { flex-basis: 100%; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .quota-row b { color: var(--text); font-weight: 600; }
+  .quota-bar { position: relative; flex: 1; max-width: 320px; height: 6px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .quota-bar i { display: block; height: 100%; background: var(--accent); }
+  .quota-row.over { color: var(--warn); }
+  .quota-row.over .quota-bar i { background: var(--warn); }
   .note { color: var(--warn); font-size: 12px; }
 
   /* ---- table ---- */
@@ -249,6 +255,7 @@
     <div class="stat total"><span>合计</span><b id="s-total">-</b></div>
     <span class="note" id="s-note"></span>
     <span class="window" id="s-window"></span>
+    <div class="quota-row" id="s-quota" hidden></div>
   </section>
 
   <section class="card">
@@ -285,6 +292,7 @@ let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天/�
 let selDevice = '';         // 设备单选，空 = 全部
 let curDevice = '';         // 本机设备名（/api/health 报的 device），菜单里标「本机」
 let curSub = '';            // 当前订阅（/api/health 报的 sub），菜单里标「当前」
+let curQuota = null;        // /api/quota 返回的计费周期边界与额度
 let selSub = '';            // 订阅单选，空 = 全部
 let devPinned = false;      // URL 里明确指定过设备（含“全部”），不再套默认值
 let subPinned = false;
@@ -311,8 +319,12 @@ function range() {
   switch (rangeKey) {
     case '1h': return { start: now - 3600e3, end: now };
     case 'week': return { start: startOfWeek(now), end: now };
-    case 'month': return { start: new Date(d.getFullYear(), d.getMonth(), 1).getTime(), end: now };
+    case 'month':
+      return { start: curQuota && curQuota.start ? curQuota.start * 1000 : new Date(d.getFullYear(), d.getMonth(), 1).getTime(), end: now };
     case 'lastmonth': {
+      if (curQuota && curQuota.start && curQuota.prev_start) {
+        return { start: curQuota.prev_start * 1000, end: curQuota.start * 1000 - 1 };
+      }
       const end = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
       return { start: new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), end: end - 1 };
     }
@@ -547,7 +559,47 @@ function renderCrumb() {
   });
 }
 
+// 额度进度：只算代理流量、按倍率折算，周期边界由服务端的 -reset-tz 决定
+async function loadQuota() {
+  try {
+    const qs = selSub ? '?f_sub=' + encodeURIComponent(selSub) : '';
+    curQuota = await (await fetch('/api/quota' + qs)).json();
+  } catch (e) {
+    curQuota = null;
+  }
+  renderQuota();
+}
+
+function renderQuota() {
+  const el = $('s-quota');
+  const q = curQuota;
+  if (!q || !q.quota) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const used = q.used || 0, quota = q.quota;
+  const pct = used / quota * 100;
+  const elapsed = Math.max(0, q.end - q.start);
+  let tail = '';
+  if (used >= quota) {
+    tail = ' · <b>已超额</b>';
+  } else if (used > 0 && elapsed > 3600) {
+    const etaSec = (quota - used) / (used / elapsed);
+    // 按当前速度在本周期内用不完就不预测（跨过重置点就没有意义了）
+    const nextReset = q.next_start || (q.start + 31 * 86400);
+    if (etaSec < 366 * 86400 && q.end + etaSec < nextReset) {
+      const d = new Date((q.end + etaSec) * 1000);
+      tail = ` · 预计 <b>${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}</b> 耗尽`;
+    }
+  }
+  const tz = q.reset_tz && q.reset_tz !== 'Local' ? `（${q.reset_tz}）` : '';
+  el.classList.toggle('over', used >= quota);
+  el.innerHTML = `<span>本月额度 <b>${fmt(used)}</b> / ${fmt(quota)} · ${pct.toFixed(1)}%${tail}</span>`
+    + `<span class="quota-bar"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i></span>`
+    + `<span>每月 1 号 0 点重置${tz} · 仅计代理流量</span>`;
+  el.title = '口径：仅代理流量，按节点倍率折算；周期由服务端 -reset-tz 决定';
+}
+
 async function load() {
+  await loadQuota();
   const dim = currentDim();
   const r = range();
   const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=200`
