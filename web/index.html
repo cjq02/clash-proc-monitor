@@ -197,12 +197,12 @@
     <div class="ctl" id="range-ctl">
       <span class="ctl-label">时间范围</span>
       <div class="seg">
-        <button data-h="1">1 小时</button>
-        <button data-h="6">6 小时</button>
-        <button data-h="24" class="on">24 小时</button>
-        <button data-h="72">3 天</button>
-        <button data-h="168">7 天</button>
-        <button data-h="720">30 天</button>
+        <button data-r="1h">1 小时</button>
+        <button data-r="today">今天</button>
+        <button data-r="week">本周</button>
+        <button data-r="month" class="on">本月</button>
+        <button data-r="lastmonth">上月</button>
+        <button data-r="30d">30 天</button>
       </div>
     </div>
     <div class="ctl">
@@ -277,9 +277,11 @@
 
 <script>
 const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期', week: '周', month: '月份' };
-const HOUR_CHOICES = [1, 6, 24, 72, 168, 720];
-let hours = 24;
-let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天
+// 时间范围预设：订阅按月重置，所以以「本月 / 上月 / 今天」这类日历区间为主
+const RANGE_LABELS = { '1h': '1 小时', today: '今天', week: '本周', month: '本月', lastmonth: '上月', '30d': '30 天' };
+const DAY_MS = 86400000;
+let rangeKey = 'month';     // 默认看本订阅周期
+let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天/按周/按月
 let selDevice = '';         // 设备单选，空 = 全部
 let curDevice = '';         // 本机设备名（/api/health 报的 device），菜单里标「本机」
 let curSub = '';            // 当前订阅（/api/health 报的 sub），菜单里标「当前」
@@ -291,23 +293,43 @@ let weighted = false;       // 按节点名里的「倍率:X」折算
 let trail = [];             // 维度内下钻 [{dim, value}]
 
 const $ = id => document.getElementById(id);
-// 按天视图（含点进某一天）按整天算，其它维度仍是滚动小时窗口
 // 时间桶维度：按本地日历折算，选它们时时间范围无意义，直接查全部历史
 const BUCKET_DIMS = ['day', 'week', 'month'];
 const isBucketView = () => BUCKET_DIMS.includes(picked) || trail.some(t => BUCKET_DIMS.includes(t.dim));
 
+const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
+// 本周从周一开始（和 ISO 周一致）
+const startOfWeek = ts => {
+  const d = new Date(startOfDay(ts));
+  return startOfDay(d.getTime() - ((d.getDay() + 6) % 7) * DAY_MS);
+};
+
 function range() {
-  const end = Date.now();
-  if (isBucketView()) return { start: 0, end };   // 时间桶：不限窗口
-  return { start: end - hours * 3600 * 1000, end };
+  const now = Date.now();
+  if (isBucketView()) return { start: 0, end: now };   // 时间桶：不限窗口
+  const d = new Date(now);
+  switch (rangeKey) {
+    case '1h': return { start: now - 3600e3, end: now };
+    case 'week': return { start: startOfWeek(now), end: now };
+    case 'month': return { start: new Date(d.getFullYear(), d.getMonth(), 1).getTime(), end: now };
+    case 'lastmonth': {
+      const end = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+      return { start: new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), end: end - 1 };
+    }
+    case '30d': return { start: now - 30 * DAY_MS, end: now };
+    default: return { start: startOfDay(now), end: now };   // today
+  }
 }
 
 // ---- URL state ----
 function readState() {
   const p = new URLSearchParams(location.search);
-  if (p.has('h')) {
+  if (p.has('r') && RANGE_LABELS[p.get('r')]) {
+    rangeKey = p.get('r');
+  } else if (p.has('h')) {
+    // 兼容老链接：h=1/6 → 1 小时，24 → 今天，其余 → 30 天
     const h = +p.get('h');
-    if (HOUR_CHOICES.includes(h)) hours = h;
+    rangeKey = h <= 6 ? '1h' : h === 24 ? 'today' : '30d';
   }
   if (p.has('dim') && DIM_NAMES[p.get('dim')]) picked = p.get('dim');
   if (p.has('noproxy')) excludeDirect = p.get('noproxy') !== '0';
@@ -324,12 +346,11 @@ function readState() {
       .map(d => ({ dim: d, value: p.get('f_' + d) || '' }))
       .filter(t => t.value !== '');
   }
-  if (BUCKET_DIMS.includes(picked) && hours < 24) hours = 24; // 时间桶不用小时窗
 }
 
 function writeState() {
   const p = new URLSearchParams();
-  p.set('h', String(hours));
+  p.set('r', rangeKey);
   p.set('dim', picked);
   p.set('noproxy', excludeDirect ? '1' : '0');
   p.set('weighted', weighted ? '1' : '0');
@@ -346,10 +367,7 @@ function writeState() {
 function applyUI() {
   const day = isBucketView();
   $('range-ctl').hidden = day;                                   // 时间桶不显示时间范围
-  document.querySelectorAll('[data-h]').forEach(x => {
-    const h = +x.dataset.h;
-    x.classList.toggle('on', h === hours);
-  });
+  document.querySelectorAll('[data-r]').forEach(x => x.classList.toggle('on', x.dataset.r === rangeKey));
   document.querySelectorAll('[data-d]').forEach(x => x.classList.toggle('on', x.dataset.d === picked));
   $('noproxy').classList.toggle('on', excludeDirect);
   $('weighted').classList.toggle('on', weighted);
@@ -488,14 +506,13 @@ document.addEventListener('click', e => { if (!e.target.closest('.dd')) closeMen
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus(); });
 
 // ---- 控件 ----
-document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
-  hours = +b.dataset.h;
+document.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
+  rangeKey = b.dataset.r;
   applyFilters();
 });
 
 document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
   picked = b.dataset.d;
-  if (BUCKET_DIMS.includes(picked)) hours = hours < 24 ? 24 : hours;  // 时间桶不用小时窗
   applyFilters();
 });
 
