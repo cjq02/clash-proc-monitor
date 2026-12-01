@@ -127,6 +127,7 @@
   .stat.total b { color: #7fb2ff; }
   .window { margin-left: auto; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
   .quota-row { flex-basis: 100%; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .quota-row[hidden] { display: none; }          /* display:flex 会盖掉 UA 的 [hidden]，还会被 row-gap 撑出 24px */
   .quota-row b { color: var(--text); font-weight: 600; }
   .quota-bar { position: relative; flex: 1; max-width: 320px; height: 6px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
   .quota-bar i { display: block; height: 100%; background: var(--accent); }
