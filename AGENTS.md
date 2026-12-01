@@ -146,6 +146,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 
+- **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo-2026-12-01.md`。**
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动脚本里 `>>` 重定向，无轮转）
 - 自启：计划任务 `clash-proc-monitor`，**登录时**触发，跑 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，失败自动重启 3 次
