@@ -96,7 +96,7 @@ $env:MIHOMO_SECRET = "你的secret"
 | 接口 | 说明 |
 |---|---|
 | `GET /api/health` | 存活检查（含内存窗口起点 `memory_cutoff`、`quota`、`reset_tz`） |
-| `GET /api/quota?f_sub=` | 当前计费周期的已用量与周期边界（`start`/`end`/`prev_start`），只算代理流量、按倍率折算 |
+| `GET /api/quota?f_sub=` | 当前计费周期的已用量与周期边界（`start`/`end`/`prev_start`），只算代理流量、按倍率折算；`sub_total`/`sub_used`/`sub_updated` 来自 Clash Verge 的订阅信息（`-sub-file` 指向 profiles.yaml），用于显示总额度与剩余 |
 | `GET /api/aggregate?start=&end=&dimension=&limit=` | 按维度聚合 |
 | `GET /api/series?start=&end=&step=&limit=&dim=` | 时间序列：按 `step` 秒分桶（空桶也返回），给面板柱状图用；每桶带 `up`/`down` 和仅代理的 `proxy_up`/`proxy_down`，`dim=proc|host|rule|chain|ip` 时再带 `segs`（该维度值的分段，最多 8 段 + 「其他」） |
 | `GET /api/drill?start=&end=&primary=&value=&secondary=&limit=` | 下钻：先按 primary=value 过滤，再按 secondary 聚合 |
