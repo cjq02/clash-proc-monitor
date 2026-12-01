@@ -141,10 +141,10 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - 2026-11-27 21:20 由 `autostart\install.ps1` / `install.cmd` 安装，同时把 Startup 里的 `ClashProcMonitor.vbs`、`ClashTrafficMonitor.vbs`、`Clash Verge.lnk` 移到了 `autostart\backup-20261127-212013\`——**Startup 里只留隧道用的 `ClashProcMonitorTunnel.vbs`，别再放监控的 vbs，会和任务抢 18081**
   - 同一套还有 `ClashVergeAutostart`；旧版 18888 的 `ClashTrafficMonitorAutostart` 和它的项目目录 `D:\me\docs\traffic-monitor` 已于 2026-11-30 删除（别再找它）
   - 任务的 principal 是 `CJQ-LAPTOP\Lenovo`（XML 里存 SID）：2026-12-01 用提权的 `Register-ScheduledTask -Force` 把动作改到仓库路径；用 `Set-ScheduledTask` / COM 改动作仍会报「账户名与安全标识间无任何映射」，别走那条路
-- 日志：任务和 `launch-18081.ps1` 都不重定向输出，**没有日志文件**（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的，`data\` 下也没有 monitor.log）
+- 日志：任务和 `launch-18081.ps1` 都不重定向输出，**没有日志文件**（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的，`data\` 下也没有 monitor.log）。脚本支持 `-LogFile <路径>`（B 机在用），A 机任务没传这个参数
   - 看状态：`curl 127.0.0.1:18081/api/health`；看任务：`Get-ScheduledTaskInfo ClashProcMonitorAutostart`
 - 重启：`Stop-ScheduledTask ClashProcMonitorAutostart` → 按 18081 找 PID `Stop-Process` → `Start-ScheduledTask ClashProcMonitorAutostart`
-  - `launch-18081.ps1` 启动前会等 `127.0.0.1:13360` 最多 120s（隧道是 Startup 拉起的，任务只延迟 20s，不等就会 Ping 失败直接退出）
+  - `launch-18081.ps1` 启动前会从 `.env` 的 `CPM_MYSQL_DSN` 解析隧道端口（A=13360、B=3306）再等最多 120s（隧道是 Startup 拉起的，任务只延迟 20s，不等就会 Ping 失败直接退出）
   - 本机 3306 和 13306 都被别的进程占着，所以隧道端口用 **13360**
   - 隧道状态：`Get-NetTCPConnection -LocalPort 13360 -State Listen`；日志 `autostart\mysql-tunnel.log`
 - mihomo secret 用 `D:\me\git\clash-proc-monitor\mihomo_secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
@@ -154,16 +154,19 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 - **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo-2026-12-01.md`；2026-12-02 00:36 已全部完成（配置改名并搬到仓库根、重编译、重启任务、四项验收通过）。**
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
-- 启动日志：`data\monitor.log`（启动脚本里 `>>` 重定向，无轮转）
-- 自启：计划任务 `clash-proc-monitor`，**登录时**触发，跑 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，失败自动重启 3 次
+- 启动日志：`data\monitor.log`（启动器把 exe 的 **stderr** 重定向进去，Go 的 `log` 全走 stderr；**每次启动轮转**，上一轮在 `monitor.log.1`；stdout 另有 `monitor.log.out`）
+- 自启：计划任务 `clash-proc-monitor`，**登录时**触发，动作是
+  `pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\Me\Git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`，失败自动重启 3 次
+  - 2026-12-02 起和 A 机共用 `autostart\launch-18081.ps1`，**不再用 `cmd /c start-monitor.cmd`，任务不再有可见的 cmd 窗口**（GUI 子系统 exe + `-WindowStyle Hidden` 的 pwsh，进程树是 pwsh → exe，没有 cmd）
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
   - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
-- 启动参数：**只剩 `-env-file "D:\Me\Git\clash-proc-monitor\.env"`**（2026-11-30 改，`start-monitor.cmd` 里就这一条；配置全在环境文件，见 `docs/env-config.md`）
-  - 2026-12-02：文件名和 `start-monitor.cmd` 的 `ENV_FILE` 已统一成 `.env`（两台机器一致），别再找 `clash-monitor.env`
-  - **`.env` 在仓库根**（`D:\Me\Git\clash-proc-monitor\.env`，被 `.gitignore` 的 `/.env` 挡住）；`start-monitor.cmd` 仍在 `D:\me\docs\clash-proc-monitor\`，只负责传 `-env-file`。`CPM_SUB_FILE` 指向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`
+- 启动参数：**exe 实际只有 `-env-file "D:\Me\Git\clash-proc-monitor\.env"`**（由 `launch-18081.ps1` 传，配置全在环境文件，见 `docs/env-config.md`）
+  - 2026-12-02：文件名统一成 `.env`（两台机器一致），别再找 `clash-monitor.env`；`start-monitor.cmd` 已退役（改名为 `.disabled`）
+  - **`.env` 在仓库根**（`D:\Me\Git\clash-proc-monitor\.env`，被 `.gitignore` 的 `/.env` 挡住）；`CPM_SUB_FILE` 指向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`
   - 原写法是在 cmd 里读 `mysql_app_secret.txt` / `traffic-monitor\secret.txt` 再拼 `-listen`/`-device`/`-mysql-dsn`；现在这些值在 `.env`：`CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`（**3306 是 ssh-tunnels 的本地转发端口**，不是公网）
-  - `.env` 丢了的话程序会**静默退回 JSONL**（`storage: jsonl`），所以 cmd 里有个 `if not exist` 守卫，宁可让任务失败重试
+  - `.env` 丢了的话程序会**静默退回 JSONL**（`storage: jsonl`），所以 `launch-18081.ps1` 里保留了 `CPM_MYSQL_DSN` 守卫，宁可让任务失败重试
+  - `launch-18081.ps1` 从 DSN 里解析隧道端口再等 120s（B=3306、A=13360），不用为两台机器各写一份
   - MySQL 一挂 exe 会直接 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来
   - 依赖顺序：`ssh-tunnels` 和 `clash-proc-monitor` 都在登录时触发、没延迟，监控可能比隧道先起来；任务失败会自动重启 3 次（间隔 1 分钟），一般第二轮就好。连续几天不对就查 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log`
 - mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401），写在环境文件 `.env` 的 `MIHOMO_SECRET`

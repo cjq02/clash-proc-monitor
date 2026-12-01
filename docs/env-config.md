@@ -10,7 +10,7 @@
 
 | 项 | 值 |
 |---|---|
-| 配置文件 | A 机：仓库根 `D:\me\git\clash-proc-monitor\.env`（**已 gitignore**，含明文密码）<br>B 机：`D:\me\docs\clash-proc-monitor\clash-monitor.env`（还没搬，见下） |
+| 配置文件 | 两台机器都是仓库根 `.env`（A：`D:\me\git\clash-proc-monitor\.env`，B：`D:\Me\Git\clash-proc-monitor\.env`，**已 gitignore**，含明文密码） |
 | 模板 | 仓库里的 `.env.example` |
 | 备份 | 复制一份 `.env.bak-<日期>` 放同目录；别进 git / 网盘 |
 | 路径 | 值按字面量读，**没有 `%APPDATA%` / `$HOME` 展开**，一律写绝对路径 |
@@ -18,30 +18,18 @@
 
 改了 `.env` 必须重启服务才生效（没有热加载）：A 机重启任务，B 机重启任务（见 AGENTS.md）。
 
-## B 机（CJQ-HOME）— 已完成 2026-11-30
+## B 机（CJQ-HOME）— 已完成 2026-12-02（和 A 机同一套启动方式）
 
-- `clash-monitor.env`（**文件名待统一成 `.env`**，见本节末）：`CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`
-- `D:\me\docs\clash-proc-monitor\start-monitor.cmd`：
-
-```bat
-@echo off
-setlocal
-set "ENV_FILE=D:\me\docs\clash-proc-monitor\clash-monitor.env"
-cd /d "D:\Me\Git\clash-proc-monitor"
-if not exist "%ENV_FILE%" (
-  echo [start-monitor] %ENV_FILE% not found, refuse to start with default jsonl storage >> "D:\Me\Git\clash-proc-monitor\data\monitor.log" 2>&1
-  exit /b 1
-)
-"D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe" -env-file "%ENV_FILE%" ^
-  >> "D:\Me\Git\clash-proc-monitor\data\monitor.log" 2>&1
-```
-
-> `if not exist` 那句别删：`.env` 丢了的话程序会退回 JSONL 本地模式，**不报错**，面板只会看到
-> `storage: jsonl`，历史数据全不见。宁可让任务失败重试。
-
-> **文件名**：2026-12-01 起统一叫 `.env`（A 机已改）。B 机的文件目前还是 `clash-monitor.env`，
-> `start-monitor.cmd` 也指向它；下次登录 B 时把文件改名，**同时**改上面那句 `ENV_FILE`，
-> 只改一处会启动失败（守卫直接 exit 1）。
+- `.env` 在仓库根 `D:\Me\Git\clash-proc-monitor\.env`（2026-12-02 从 `D:\me\docs\clash-proc-monitor\clash-monitor.env` 改名并搬来）：
+  `CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`、
+  `CPM_SUB_FILE=C:\Users\Jacquin\AppData\Roaming\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`
+- 启动：计划任务 `clash-proc-monitor` 直接运行
+  `pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "...\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`，
+  **不再经过 `cmd /c start-monitor.cmd`，没有可见的 cmd 窗口**（`start-monitor.cmd` 已改名为 `.disabled`）。
+- `launch-18081.ps1` 的 `CPM_MYSQL_DSN` 守卫替代了原来 cmd 里的 `if not exist`：`.env` 丢了/被截断时
+  直接 `throw`，避免程序静默退回 JSONL（面板 `storage: jsonl`、历史数据全不见）。
+- 日志：stderr → `data\monitor.log`（Go 的 `log` 全走 stderr），**每次启动把上一轮轮转成 `monitor.log.1`**；
+  stdout → `monitor.log.out`。启动器自己不再用 `>>`。
 
 ## A 机（CJQ-LAPTOP）— 已完成 2026-12-01（配置已搬进仓库）
 
@@ -105,11 +93,14 @@ $lines = @(
 
 - 用 `$work = Split-Path -Parent $PSScriptRoot` 推出仓库根，`$envFile = Join-Path $work '.env'`，
   `$exe = Join-Path $work 'clash-proc-monitor.exe'` —— **换盘 / 换目录不用改脚本**。
-- **前台 `& $exe -env-file $envFile`**，不用 `Start-Process`：A 机任务带「失败重启 3 次」，只有前台跑
-  Task Scheduler 才认为任务在运行、退出码才来自 exe；detach 后任务显示 Ready，exe 挂了没人管。
+- **`Start-Process -Wait` 前台等 exe 退出**（GUI 子系统 exe 用 `& $exe` 调用时 PowerShell 不等待）：
+  A 机任务带「失败重启 3 次」，只有脚本一直活着 Task Scheduler 才认为任务在运行、退出码才来自 exe。
 - **`CPM_MYSQL_DSN` 守卫**：`.env` 丢了/被截断时程序会静默退回 JSONL（不报错，`storage: jsonl`，
   历史数据全看不见）。脚本先检查文件里有没有这一行，没有就直接 `throw`。
-- 启动前等 `127.0.0.1:13360` 最多 120s，等不到就 `throw`（任务会按 3×1 分钟重试）。
+- 启动前从 `CPM_MYSQL_DSN` 的 `tcp(host:port)` 里解析隧道端口（A=13360、B=3306），等 `127.0.0.1:<port>`
+  最多 120s，等不到就 `throw`（任务会按 3×1 分钟重试）。
+- 可选 `-LogFile <相对仓库根或绝对路径>`：把 stderr 重定向到该文件、stdout 到 `<file>.out`，
+  每次启动把上一轮轮转成 `*.1`。A 机不传（没有日志文件），B 机传 `data\monitor.log`。
 
 ### 重启并验证
 

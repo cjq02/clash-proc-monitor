@@ -131,3 +131,8 @@ $page.Contains('chart-legend'); $page.Contains('max-width: 1560px'); $page.Conta
 - 首次 `Start-ScheduledTask` 在 00:08 失败（当时 3306 隧道没起，`lastResult=1`），隧道起来后 00:30 重启成功。日志：`env: loaded 9 vars from ...\.env` → `storage: mysql` → `sub quota: refreshed 2/2`。
 - 验收：`/api/health` → `device=CJQ-HOME`、`storage=mysql`、`ok=true`；`/api/series` 有 `segs`（24h 窗口最高桶 9 段，首段 `LeagueClientUxRender.exe`）；`/api/quota` → `sub_name=trojanflare`、`sub_total=107577494524`、`sub_used=882614789`、`sub_live=true`；页面三个标记（`chart-legend` / `max-width: 1560px` / `quota-row[hidden]`）均为 True。
 - 注意：刚重启时最近 1 小时窗口没流量（深夜 + 首轮只登记基线），`/api/series` 的桶全 0 是正常的，换 24h 窗口即可看到分段。
+- 2026-12-02 00:45 追加：**B 机改成和 A 机同一套启动方式，不再有 cmd 窗口**。任务动作从 `cmd /c start-monitor.cmd` 换成
+  `pwsh -WindowStyle Hidden -File "...\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`；`start-monitor.cmd` 改名为 `.disabled`。
+  顺带把 `launch-18081.ps1` 的隧道端口改成从 `.env` 的 DSN 解析（B=3306 / A=13360），两台机器共用一份脚本。
+  日志改为 stderr → `data\monitor.log`（每次启动轮转上一轮到 `monitor.log.1`）、stdout → `monitor.log.out`。
+  第 5 节「cmd 窗口仍会显示」那条对 B 机已失效。
