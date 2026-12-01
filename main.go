@@ -541,40 +541,123 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 }
 
 // series 按 step 秒把分钟行折叠成柱子；代理和直连分开返回，前端分两层堆叠。
-func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from, to, step int64, n int) ([]seriesPoint, error) {
+// dim 非空时额外按该维度值把每根柱子切成若干段（占比），前端按段上色。
+func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from, to, step int64, n int, dim string) ([]seriesPoint, error) {
 	cond, args := buildWhere(from, to, filters, excludeDirect)
 	w := "1"
 	if weighted {
 		w = multExpr
 	}
-	q := `SELECT (ts - ?) DIV ? AS b,
+	pts := make([]seriesPoint, n)
+	for i := range pts {
+		pts[i].TS = from + int64(i)*step
+	}
+
+	col := seriesDimCol(dim)
+	if col == "" {
+		q := `SELECT (ts - ?) DIV ? AS b,
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN up ELSE 0 END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN down ELSE 0 END),0)) AS SIGNED)
 		FROM traffic_minute WHERE ` + cond + ` GROUP BY b ORDER BY b`
-	rows, err := m.db.Query(q, append([]any{from, step}, args...)...)
+		rows, err := m.db.Query(q, append([]any{from, step}, args...)...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b, pu, pd, du, dd int64
+			if err := rows.Scan(&b, &pu, &pd, &du, &dd); err != nil {
+				return nil, err
+			}
+			if b < 0 || int(b) >= n {
+				continue
+			}
+			pts[b].ProxyUp, pts[b].ProxyDown = pu, pd
+			pts[b].Up, pts[b].Down = pu+du, pd+dd
+		}
+		return pts, rows.Err()
+	}
+
+	// 先取整个窗口里最大的几个维度值：IP 这类维度可能有上千个值，
+	// 全 GROUP BY 出来柱子就碎成渣了，剩下的在 SQL 里折成「其他」。
+	tops, err := m.seriesTops(col, w, cond, args)
+	if err != nil {
+		return nil, err
+	}
+	if len(tops) == 0 { // 窗口内没数据：连 IN () 都不用拼了
+		return pts, nil
+	}
+	label := `CASE WHEN COALESCE(` + col + `,'') = '' THEN '(empty)'
+		WHEN ` + col + ` IN (` + strings.TrimSuffix(strings.Repeat("?,", len(tops)), ",") + `) THEN ` + col + `
+		ELSE '' END`
+	q := `SELECT (ts - ?) DIV ? AS b, ` + label + ` AS l,
+		CAST(ROUND(COALESCE(SUM(up * ` + w + `),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(down * ` + w + `),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED)
+		FROM traffic_minute WHERE ` + cond + ` GROUP BY b, l ORDER BY b`
+	qargs := make([]any, 0, 2+len(tops)+len(args))
+	qargs = append(qargs, from, step)
+	for _, t := range tops {
+		qargs = append(qargs, t)
+	}
+	qargs = append(qargs, args...)
+	rows, err := m.db.Query(q, qargs...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	pts := make([]seriesPoint, n)
-	for i := range pts {
-		pts[i].TS = from + int64(i)*step
-	}
 	for rows.Next() {
-		var b, pu, pd, du, dd int64
-		if err := rows.Scan(&b, &pu, &pd, &du, &dd); err != nil {
+		var b, u, d, pu, pd int64
+		var l sql.NullString
+		if err := rows.Scan(&b, &l, &u, &d, &pu, &pd); err != nil {
 			return nil, err
 		}
 		if b < 0 || int(b) >= n {
 			continue
 		}
-		pts[b].ProxyUp, pts[b].ProxyDown = pu, pd
-		pts[b].Up, pts[b].Down = pu+du, pd+dd
+		name := l.String
+		if name == "" {
+			name = seriesOtherSeg
+		}
+		p := &pts[b]
+		p.Up, p.Down = p.Up+u, p.Down+d
+		p.ProxyUp, p.ProxyDown = p.ProxyUp+pu, p.ProxyDown+pd
+		p.Segs = append(p.Segs, seriesSeg{Label: name, Up: u, Down: d})
 	}
-	return pts, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range pts {
+		sortSegs(pts[i].Segs)
+	}
+	return pts, nil
+}
+
+// seriesTops 返回整个窗口里流量最大的 maxSeriesSegs 个维度值（空值记作 (empty)）。
+func (m *mysqlStore) seriesTops(col, w, cond string, args []any) ([]string, error) {
+	q := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'(empty)') AS l,
+		CAST(ROUND(COALESCE(SUM(up * %s) + SUM(down * %s),0)) AS SIGNED) AS t
+		FROM traffic_minute WHERE %s GROUP BY l ORDER BY t DESC LIMIT %d`,
+		col, w, w, cond, maxSeriesSegs)
+	rows, err := m.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tops := make([]string, 0, maxSeriesSegs)
+	for rows.Next() {
+		var l sql.NullString
+		var t int64
+		if err := rows.Scan(&l, &t); err != nil {
+			return nil, err
+		}
+		tops = append(tops, l.String)
+	}
+	return tops, rows.Err()
 }
 
 // ---- aggregation over rows (JSONL / memory path) ----
@@ -697,21 +780,52 @@ func sumRows(rows []row, weighted bool) (up, down int64) {
 
 // ---- 时间序列（面板的柱状图） ----
 
+// seriesSeg 是一根柱子里某个维度值（进程 / 域名 / 规则 / 节点 / IP）的流量。
+// 只用于面板按占比堆叠上色，柱子的总高度仍然是 Up+Down。
+type seriesSeg struct {
+	Label string `json:"label"`
+	Up    int64  `json:"up"`
+	Down  int64  `json:"down"`
+}
+
 // seriesPoint 是一根柱子：TS 是桶起点（秒），Up/Down 含直连，
-// ProxyUp/ProxyDown 只算走代理的部分（额度只算这个口径）。
+// ProxyUp/ProxyDown 只算走代理的部分（额度只算这个口径）；
+// Segs 是 dim 维度的分段，dim 为空时不下发。
 type seriesPoint struct {
-	TS        int64 `json:"t"`
-	Up        int64 `json:"up"`
-	Down      int64 `json:"down"`
-	ProxyUp   int64 `json:"proxy_up"`
-	ProxyDown int64 `json:"proxy_down"`
+	TS        int64       `json:"t"`
+	Up        int64       `json:"up"`
+	Down      int64       `json:"down"`
+	ProxyUp   int64       `json:"proxy_up"`
+	ProxyDown int64       `json:"proxy_down"`
+	Segs      []seriesSeg `json:"segs,omitempty"`
 }
 
 const (
 	minSeriesStep    = 60    // 最细一分钟一根柱
 	maxSeriesStep    = 86400 // 再粗就到一天了
 	maxSeriesBuckets = 1200  // 前端画不了那么多柱，超了就自动放粗
+	maxSeriesSegs    = 8     // 一根柱最多分几段，剩下的合并成「其他」（色板放不下更多）
+	seriesOtherSeg   = "其他"
 )
+
+// seriesDimCol 把请求里的 dim 收敛成分段用的列；时间桶伪维度和未知维度不分段。
+func seriesDimCol(dim string) string {
+	if dim == "" || isBucket(dim) {
+		return ""
+	}
+	return columnOf[dim]
+}
+
+// sortSegs 把一根柱子的分段按流量从大到小排；前端按同样的顺序从下往上堆叠。
+func sortSegs(segs []seriesSeg) {
+	sort.Slice(segs, func(i, j int) bool {
+		ti, tj := segs[i].Up+segs[i].Down, segs[j].Up+segs[j].Down
+		if ti != tj {
+			return ti > tj
+		}
+		return segs[i].Label < segs[j].Label
+	})
+}
 
 // seriesStep 把请求粒度规整到整分钟，并保证柱子数量不超过 maxSeriesBuckets。
 func seriesStep(step, from, to int64) int64 {
@@ -735,13 +849,19 @@ func seriesStep(step, from, to int64) int64 {
 
 // foldSeries 把分钟行折叠成固定长度的柱子序列；from 必须是 step 的整数倍
 // （handler 里先对齐过），这样和 MySQL 的 (ts - from) DIV step 完全一致。
-func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from, step int64, n int) []seriesPoint {
+// dim 非空时按该维度值分段，段的取舍规则和 MySQL 的 seriesTops 保持一致。
+func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from, step int64, n int, dim string) []seriesPoint {
 	pts := make([]seriesPoint, n)
 	if n <= 0 || step <= 0 {
 		return pts
 	}
 	for i := range pts {
 		pts[i].TS = from + int64(i)*step
+	}
+	var segs []map[string]*seriesSeg
+	totals := map[string]int64{}
+	if dim != "" {
+		segs = make([]map[string]*seriesSeg, n)
 	}
 	for _, r := range rows {
 		if !matchFilters(r, filters) {
@@ -767,8 +887,75 @@ func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from
 			pts[i].ProxyUp += up
 			pts[i].ProxyDown += down
 		}
+		if dim == "" {
+			continue
+		}
+		l := labelOf(r, dim)
+		if segs[i] == nil {
+			segs[i] = map[string]*seriesSeg{}
+		}
+		s := segs[i][l]
+		if s == nil {
+			s = &seriesSeg{Label: l}
+			segs[i][l] = s
+		}
+		s.Up += up
+		s.Down += down
+		totals[l] += up + down
+	}
+	if dim != "" {
+		keep := seriesTopLabels(totals)
+		for i := range pts {
+			pts[i].Segs = foldSegs(segs[i], keep)
+		}
 	}
 	return pts
+}
+
+// seriesTopLabels 取流量最大的 maxSeriesSegs 个 label，其余合并成「其他」。
+func seriesTopLabels(totals map[string]int64) map[string]bool {
+	type kv struct {
+		label string
+		total int64
+	}
+	list := make([]kv, 0, len(totals))
+	for l, t := range totals {
+		list = append(list, kv{l, t})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].total != list[j].total {
+			return list[i].total > list[j].total
+		}
+		return list[i].label < list[j].label
+	})
+	if len(list) > maxSeriesSegs {
+		list = list[:maxSeriesSegs]
+	}
+	keep := make(map[string]bool, len(list))
+	for _, e := range list {
+		keep[e.label] = true
+	}
+	return keep
+}
+
+// foldSegs 把一桶里的分段折成最终下发的列表：top N 原样保留，剩下的加进「其他」。
+func foldSegs(m map[string]*seriesSeg, keep map[string]bool) []seriesSeg {
+	out := make([]seriesSeg, 0, len(m))
+	var other seriesSeg
+	for l, s := range m {
+		if keep[l] {
+			out = append(out, *s)
+			continue
+		}
+		other.Up += s.Up
+		other.Down += s.Down
+	}
+	if other.Up != 0 || other.Down != 0 {
+		other.Label = seriesOtherSeg
+		out = append(out, other)
+	}
+	sortSegs(out)
+	return out
 }
 
 // ---- subscription name resolver ----
@@ -1094,13 +1281,13 @@ func main() {
 	}
 
 	// seriesFn answers one /api/series request（柱状图的数据点）.
-	seriesFn := func(filters []filter, exclude, weighted bool, from, to, step int64, n int) ([]seriesPoint, bool, error) {
+	seriesFn := func(filters []filter, exclude, weighted bool, from, to, step int64, n int, dim string) ([]seriesPoint, bool, error) {
 		if my != nil {
-			pts, err := my.series(filters, exclude, weighted, from, to, step, n)
+			pts, err := my.series(filters, exclude, weighted, from, to, step, n, dim)
 			return pts, false, err
 		}
 		rows, tr := rowsFn(from, to)
-		return foldSeries(rows, filters, exclude, weighted, from, step, n), tr, nil
+		return foldSeries(rows, filters, exclude, weighted, from, step, n, dim), tr, nil
 	}
 
 	index, _ := webFS.ReadFile("web/index.html")
@@ -1176,6 +1363,8 @@ func main() {
 
 	// /api/series 给面板柱状图用：按 step 秒返回固定长度的桶（空桶也返回，
 	// 缺数据的时间段在图上就是一片空白，不会被连成一条假线）。
+	// dim 非空时每根柱子再带上该维度的分段（进程 / 域名 / 规则 / 节点 / IP），
+	// 面板按占比堆叠上色；时间桶维度不分段。
 	mux.HandleFunc("/api/series", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		from, to := parseRange(q)
@@ -1184,15 +1373,19 @@ func main() {
 		from = from / step * step // 对齐桶边界，和 SQL 里的 (ts - from) DIV step 一致
 		exclude := isTrue(q.Get("exclude_direct"))
 		weighted := isTrue(q.Get("weighted"))
+		dim := q.Get("dim")
+		if seriesDimCol(dim) == "" {
+			dim = ""
+		}
 		filters := parseFilters(q)
 		n := int((to-from)/step) + 1
-		pts, truncated, err := seriesFn(filters, exclude, weighted, from, to, step, n)
+		pts, truncated, err := seriesFn(filters, exclude, weighted, from, to, step, n, dim)
 		if err != nil {
 			http.Error(w, "series: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, map[string]any{
-			"start": from, "end": to, "step": step, "buckets": n,
+			"start": from, "end": to, "step": step, "buckets": n, "dim": dim,
 			"exclude_direct": exclude, "weighted": weighted,
 			"truncated": truncated, "points": pts,
 		})

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -143,7 +144,7 @@ func TestFoldSeries(t *testing.T) {
 		{Minute: from + 240, Chain: "节点-倍率:1", Up: 1, Down: 2},
 		{Minute: from + 3600, Chain: "节点-倍率:1", Up: 9, Down: 9}, // 落在桶外，丢弃
 	}
-	pts := foldSeries(rows, nil, false, false, from, 120, 3)
+	pts := foldSeries(rows, nil, false, false, from, 120, 3, "")
 	if len(pts) != 3 {
 		t.Fatalf("点数 = %d, want 3", len(pts))
 	}
@@ -156,21 +157,66 @@ func TestFoldSeries(t *testing.T) {
 	}
 
 	// 仅代理：直连那个桶应该变空
-	only := foldSeries(rows, nil, true, false, from, 120, 3)
+	only := foldSeries(rows, nil, true, false, from, 120, 3, "")
 	if only[1].Up != 0 {
 		t.Errorf("exclude_direct 没生效: %+v", only[1])
 	}
 
 	// 倍率折算：桶 0 的 100/200 乘 2
-	weighted := foldSeries(rows, nil, false, true, from, 120, 3)
+	weighted := foldSeries(rows, nil, false, true, from, 120, 3, "")
 	if weighted[0].Up != 200 || weighted[0].Down != 400 {
 		t.Errorf("倍率没乘上: %+v", weighted[0])
 	}
 
 	// 过滤器：只看 DIRECT
-	filtered := foldSeries(rows, []filter{{Dim: "chain", Vals: []string{"DIRECT"}}}, false, false, from, 120, 3)
+	filtered := foldSeries(rows, []filter{{Dim: "chain", Vals: []string{"DIRECT"}}}, false, false, from, 120, 3, "")
 	if filtered[0].Up != 0 || filtered[1].Up != 10 {
 		t.Errorf("过滤没生效: %+v", filtered)
+	}
+}
+
+// 分段：top N 原样保留，剩下的合并成「其他」，各段之和必须等于柱子的总量。
+func TestFoldSeriesSegs(t *testing.T) {
+	const from = int64(1_800_000_000)
+	var rows []row
+	for i := 0; i < 12; i++ {
+		up := int64(1)
+		if i < maxSeriesSegs {
+			up = int64(1000 - i*10)
+		}
+		rows = append(rows, row{Minute: from, Proc: fmt.Sprintf("p%02d", i), Up: up})
+	}
+	pts := foldSeries(rows, nil, false, false, from, 60, 1, "proc")
+	if len(pts) != 1 {
+		t.Fatalf("点数 = %d, want 1", len(pts))
+	}
+	segs := pts[0].Segs
+	if len(segs) != maxSeriesSegs+1 {
+		t.Fatalf("段数 = %d, want %d（top %d + 其他）", len(segs), maxSeriesSegs+1, maxSeriesSegs)
+	}
+	var sum int64
+	for i, s := range segs {
+		sum += s.Up + s.Down
+		if s.Label == seriesOtherSeg && i != len(segs)-1 {
+			t.Errorf("「其他」应该排在最后，实际在第 %d 段", i)
+		}
+		if i > 0 {
+			prev, cur := segs[i-1].Up+segs[i-1].Down, s.Up+s.Down
+			if prev < cur {
+				t.Errorf("分段没按流量降序：第 %d 段 %d < 第 %d 段 %d", i-1, prev, i, cur)
+			}
+		}
+	}
+	if sum != pts[0].Up+pts[0].Down {
+		t.Errorf("分段之和 %d != 柱高 %d", sum, pts[0].Up+pts[0].Down)
+	}
+	if got := segs[len(segs)-1].Up; got != 4 { // 后面 4 个各 1 字节
+		t.Errorf("「其他」= %d, want 4", got)
+	}
+
+	// 不分段时不能带 segs
+	if plain := foldSeries(rows, nil, false, false, from, 60, 1, ""); len(plain[0].Segs) != 0 {
+		t.Errorf("dim 为空却下发了 %d 段", len(plain[0].Segs))
 	}
 }
 

@@ -135,7 +135,7 @@
   .note { color: var(--warn); font-size: 12px; }
 
   /* ---- table ---- */
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; margin-bottom: 14px; }
   .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 11px 16px; border-bottom: 1px solid var(--line-soft); }
   .card-head h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
   .card-head h2 span { color: #7fb2ff; }
@@ -170,19 +170,17 @@
 
   /* ---- 柱状图（当天曲线） ---- */
   .chart-card .card-head { padding-bottom: 4px; }
-  .chart-wrap { position: relative; padding: 2px 14px 8px; }
+  .chart-wrap { position: relative; padding: 2px 14px 10px; }
   #chart { display: block; width: 100%; height: 176px; }
   #chart text { fill: var(--dim); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   #chart .grid { stroke: #1c242e; stroke-width: 1; }
-  #chart .bar-proxy { fill: url(#gProxy); }
-  #chart .bar-direct { fill: #3a4553; }
   #chart .hover-line { stroke: #6aa8ff; stroke-width: 1; opacity: .5; }
   #chart .hover-cap { fill: #6aa8ff; opacity: .12; }
-  .legend { display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 11.5px; }
-  .legend span { display: inline-flex; align-items: center; gap: 5px; }
-  .legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
-  .legend i.proxy { background: linear-gradient(180deg, #5c9dff, #2a5fd0); }
-  .legend i.direct { background: #3a4553; }
+  .legend { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 12px; min-width: 0; color: var(--dim); font-size: 11.5px; }
+  .chart-card .head-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 132px; }
+  .legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; flex: none; }
+  .legend em { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #chart-scale.on { background: #16233a; border-color: #2b4a7a; color: var(--accent-text); }
   .chart-empty {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -198,8 +196,6 @@
   .chart-tip[hidden] { display: none; }
   .chart-tip b { color: var(--text); font-weight: 600; }
   .chart-tip .k { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
-  .chart-tip .k.proxy { background: #5c9dff; }
-  .chart-tip .k.direct { background: #55606f; }
 
   @media (max-width: 780px) {
     .wrap { padding: 18px 12px 32px; }
@@ -296,10 +292,7 @@
       <h2>流量曲线</h2>
       <span class="hint" id="chart-hint"></span>
       <div class="head-actions">
-        <div class="legend">
-          <span><i class="proxy"></i>代理</span>
-          <span><i class="direct"></i>直连</span>
-        </div>
+        <div class="legend" id="chart-legend"></div>
         <button id="chart-scale" class="ghost" title="一次大下载（比如拉镜像）会把其它柱子压扁，开这个用平方根缩放看趋势">√ 压缩</button>
       </div>
     </div>
@@ -662,6 +655,11 @@ let chartData = null;
 let chartSqrt = null;        // null = 自动（尖峰明显时压缩），true/false = 手动
 let chartSpiky = false;
 let chartHintBase = '';
+// 柱子分段配色：按全窗口总量排名分配，同一个进程在各根柱子里颜色保持一致
+const CHART_COLORS = ['#4f92ff', '#f0883e', '#3fb950', '#d2a8ff', '#f778ba', '#e3b341', '#39c5cf', '#a5d6ff'];
+const CHART_OTHER_COLOR = '#55606f';
+const CHART_OTHER = '其他';   // 和后端 seriesOtherSeg 一致
+let chartRanked = [];         // [{label,total,color}]，图例和堆叠顺序都用它
 
 const stepName = s => STEP_NAMES[s] || Math.round(s / 60) + ' 分钟';
 // 纵轴压缩是自动还是手动，按钮和提示都得跟着变
@@ -671,10 +669,35 @@ function updateChartHint() {
   $('chart-scale').classList.toggle('on', chartUseSqrt());
 }
 
-// “今天”把 x 轴铺满 24 小时，柱子从左往右长出来；其它预设用实际窗口。
-function chartRange() {
+// “今天”只画到此刻（按柱子粒度向上对齐），否则一整天里大半时间都是空白。
+// range() 给的是毫秒，parseTS 会自己换成秒。
+// 后端桶数 = (to-from)/step + 1，最后一根正好是正在进行中的这个桶。
+function chartRange(step) {
   const r = range();
-  return rangeKey === 'today' ? { start: r.start, end: r.start + DAY_MS } : r;
+  if (rangeKey !== 'today') return r;
+  const t = Math.floor(Date.now() / (step * 1000)) * step * 1000;
+  return { start: r.start, end: Math.max(r.start, t) };
+}
+
+// 全窗口按维度值汇总：决定配色和堆叠顺序（量大的垫在底部，图例也按这个顺序）
+function rankChartSegs(pts) {
+  const totals = new Map();
+  for (const p of pts) {
+    for (const s of (p.segs || [])) totals.set(s.label, (totals.get(s.label) || 0) + s.up + s.down);
+  }
+  let i = 0;
+  return [...totals.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([label, total]) => ({
+      label, total,
+      color: label === CHART_OTHER ? CHART_OTHER_COLOR : CHART_COLORS[i++ % CHART_COLORS.length],
+    }));
+}
+
+function renderChartLegend() {
+  $('chart-legend').innerHTML = chartRanked.map(r =>
+    `<span title="${escapeHtml(r.label)} · ${fmt(r.total)}"><i style="background:${r.color}"></i>`
+    + `<em>${escapeHtml(r.label)}</em></span>`).join('');
 }
 
 async function loadSeries() {
@@ -684,14 +707,17 @@ async function loadSeries() {
     return;
   }
   $('chart-card').hidden = false;
-  const r = chartRange();
   const step = CHART_STEP[rangeKey] || 300;
-  const url = `/api/series?start=${r.start}&end=${r.end}&step=${step}`
+  const r = chartRange(step);
+  const dim = currentDim();
+  const url = `/api/series?start=${r.start}&end=${r.end}&step=${step}&dim=${dim}`
     + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
   try {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     chartData = await resp.json();
+    chartRanked = rankChartSegs(chartData.points);
+    renderChartLegend();
     let peak = 0, peakT = 0;
     for (const p of chartData.points) {
       const t = p.up + p.down;
@@ -701,7 +727,8 @@ async function loadSeries() {
     const nz = chartData.points.map(p => p.up + p.down).filter(v => v > 0).sort((a, b) => a - b);
     const mid = nz.length ? nz[Math.floor(nz.length / 2)] : 0;
     chartSpiky = nz.length >= 4 && peak > 8 * Math.max(mid, 1);
-    chartHintBase = `${stepName(chartData.step)}/柱 · ${excludeDirect ? '仅代理' : '代理 + 直连'}`
+    chartHintBase = `${stepName(chartData.step)}/柱 · 按${DIM_NAMES[chartData.dim] || DIM_NAMES[dim]}分段`
+      + ` · ${excludeDirect ? '仅代理' : '代理 + 直连'}`
       + (weighted ? ' · 已折算倍率' : '')
       + (peak > 0 ? ` · 峰值 ${fmtTime(peakT * 1000).slice(-5)} ${fmt(peak)}` : '');
     updateChartHint();
@@ -709,6 +736,8 @@ async function loadSeries() {
   } catch (e) {
     chartHintBase = '曲线加载失败：' + e.message;
     chartSpiky = false;
+    chartRanked = [];
+    renderChartLegend();
     $('chart-hint').textContent = chartHintBase;
     $('chart-scale').classList.remove('on');
     chartData = null;
@@ -773,9 +802,6 @@ function drawChart() {
   const y = v => baseY - (sq(v) / sq(ymax)) * ph;
   const out = [];
 
-  out.push(`<defs><linearGradient id="gProxy" x1="0" y1="0" x2="0" y2="1">`
-    + `<stop offset="0" stop-color="#5c9dff"/><stop offset="1" stop-color="#2a5fd0"/></linearGradient></defs>`);
-
   // y 轴：0 → ymax 分 4 格（√ 压缩时格子间距不相等，数值仍是等距的）
   for (let i = 0; i <= 4; i++) {
     const v = stepY.step * i, yy = y(v);
@@ -789,24 +815,31 @@ function drawChart() {
     out.push(`<text x="${pad.l + idx * bw + bw / 2}" y="${H - 6}" text-anchor="middle">`
       + tickText(pts[idx].t * 1000) + `</text>`);
   }
-  // 柱子：直连在下（灰），代理在上（蓝），堆叠
+  // 柱子：按维度值分段堆叠（进程 / 域名 / 规则 / 节点 / IP），
+  // 每段的颜色跟图例走，高度按各段占这段总流量的比例切分。
+  const colorOf = new Map(chartRanked.map(r => [r.label, r.color]));
+  const orderOf = new Map(chartRanked.map((r, i) => [r.label, i]));
   const gap = bw > 8 ? 2 : bw > 4 ? 1 : 0.4;
   const rx = bw > 6 ? 1.5 : 0;
   for (let i = 0; i < n; i++) {
     const p = pts[i];
-    const total = p.up + p.down, proxy = p.proxy_up + p.proxy_down;
+    const total = p.up + p.down;
     if (!total) continue;
     const x = pad.l + i * bw + gap / 2;
     const w = Math.max(1, bw - gap);
-    const tY = y(total);       // 柱顶
-    const dY = y(total - proxy); // 代理 / 直连的分界线（没有直连时就是基线）
-    const directH = baseY - dY;
-    const proxyH = dY - tY;
-    if (directH > 0.1) {
-      out.push(`<rect class="bar-direct" x="${x}" y="${dY}" width="${w}" height="${Math.max(0.5, directH)}" rx="${rx}"/>`);
-    }
-    if (proxyH > 0.1) {
-      out.push(`<rect class="bar-proxy" x="${x}" y="${tY}" width="${w}" height="${Math.max(0.5, proxyH)}" rx="${rx}"/>`);
+    const segs = p.segs && p.segs.length
+      ? p.segs.map(s => ({ label: s.label, v: s.up + s.down, color: colorOf.get(s.label) || CHART_OTHER_COLOR }))
+        .sort((a, b) => (orderOf.get(a.label) ?? 99) - (orderOf.get(b.label) ?? 99))
+      : [{ label: '', v: total, color: '#3a4553' }];
+    let cum = 0;                                  // 已经堆上去的流量，从下往上画
+    for (const s of segs) {
+      if (!s.v) continue;
+      const y0 = y(cum), y1 = y(cum + s.v);
+      cum += s.v;
+      const h = y0 - y1;
+      if (h <= 0.1) continue;
+      out.push(`<rect x="${x}" y="${y1}" width="${w}" height="${Math.max(0.5, h)}"`
+        + ` rx="${Math.min(rx, h / 2)}" fill="${s.color}"/>`);
     }
   }
   // 悬停：一根竖线 + 整列高亮
@@ -844,12 +877,22 @@ function bindChartHover(pad, bw, n, W) {
     hover.style.display = '';
 
     const t0 = p.t * 1000, t1 = t0 + chartData.step * 1000;
-    const total = p.up + p.down, proxy = p.proxy_up + p.proxy_down;
+    const total = p.up + p.down;
+    const colorOf = new Map(chartRanked.map(r => [r.label, r.color]));
     let html = `<b>${fmtTime(t0)}</b> – ${fmtTime(t1).slice(-5)}<br>`;
-    if (proxy > 0) html += `<span class="k proxy"></span>代理 <b>${fmt(proxy)}</b>`
-      + ` <span style="color:#7d8794">↑${fmt(p.proxy_up)} ↓${fmt(p.proxy_down)}</span><br>`;
-    if (total - proxy > 0) html += `<span class="k direct"></span>直连 <b>${fmt(total - proxy)}</b><br>`;
-    html += `合计 <b>${fmt(total)}</b>`;
+    const segs = (p.segs || []).map(s => ({ label: s.label, v: s.up + s.down }))
+      .filter(s => s.v > 0).sort((a, b) => b.v - a.v);
+    if (!segs.length) {
+      html += `合计 <b>${fmt(total)}</b>`;
+    } else {
+      for (const s of segs) {
+        const pct = total ? s.v / total * 100 : 0;
+        html += `<span class="k" style="background:${colorOf.get(s.label) || CHART_OTHER_COLOR}"></span>`
+          + `${escapeHtml(s.label)} <b>${fmt(s.v)}</b>`
+          + ` <span style="color:#7d8794">${pct < 10 ? pct.toFixed(1) : pct.toFixed(0)}%</span><br>`;
+      }
+      html += `合计 <b>${fmt(total)}</b>`;
+    }
     tip.innerHTML = html;
     tip.hidden = false;
 
