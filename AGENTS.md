@@ -152,20 +152,21 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 
-- **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo-2026-12-01.md`。**
+- **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo-2026-12-01.md`；2026-12-02 00:30 已全部完成（配置改名、重编译、重启任务、四项验收通过）。**
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动脚本里 `>>` 重定向，无轮转）
 - 自启：计划任务 `clash-proc-monitor`，**登录时**触发，跑 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，失败自动重启 3 次
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
   - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
-- 启动参数：**只剩 `-env-file "D:\me\docs\clash-proc-monitor\clash-monitor.env"`**（2026-11-30 改，`start-monitor.cmd` 里就这一条；配置全在环境文件，见 `docs/env-config.md`）
-  - **文件名待统一**：约定是 `.env`（A 机 2026-12-01 已改），B 机目前仍叫 `clash-monitor.env`；下次登录时把文件改成 `.env` 并同步 `start-monitor.cmd` 的 `ENV_FILE`，两者要同时改
+- 启动参数：**只剩 `-env-file "D:\me\docs\clash-proc-monitor\.env"`**（2026-11-30 改，`start-monitor.cmd` 里就这一条；配置全在环境文件，见 `docs/env-config.md`）
+  - 2026-12-02：文件名和 `start-monitor.cmd` 的 `ENV_FILE` 已统一成 `.env`（两台机器一致），别再找 `clash-monitor.env`
+  - B 机配置仍在 `D:\me\docs\clash-proc-monitor\`（没像 A 机那样搬进仓库根），`.env` 里已有 `CPM_SUB_FILE` 指向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`
   - 原写法是在 cmd 里读 `mysql_app_secret.txt` / `traffic-monitor\secret.txt` 再拼 `-listen`/`-device`/`-mysql-dsn`；现在这些值在 `.env`：`CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`（**3306 是 ssh-tunnels 的本地转发端口**，不是公网）
   - `.env` 丢了的话程序会**静默退回 JSONL**（`storage: jsonl`），所以 cmd 里有个 `if not exist` 守卫，宁可让任务失败重试
   - MySQL 一挂 exe 会直接 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来
   - 依赖顺序：`ssh-tunnels` 和 `clash-proc-monitor` 都在登录时触发、没延迟，监控可能比隧道先起来；任务失败会自动重启 3 次（间隔 1 分钟），一般第二轮就好。连续几天不对就查 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log`
-- mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401），写在环境文件（B 机目前仍是 `clash-monitor.env`）的 `MIHOMO_SECRET`
+- mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401），写在环境文件 `.env` 的 `MIHOMO_SECRET`
 - 改了 `.env` 要重启任务才生效；确认生效看日志首行 `env: loaded N vars from ...`
 - Clash Verge 侧改动：`verge.yaml` 的 `enable_external_controller: true`、`profiles/Merge.yaml` 加 `find-process-mode: always`；两者的 `.bak_autostart_setup` 备份留在原目录
 
