@@ -958,57 +958,153 @@ func foldSegs(m map[string]*seriesSeg, keep map[string]bool) []seriesSeg {
 	return out
 }
 
-// ---- subscription name resolver ----
+// ---- subscription name / traffic info resolver ----
 
-type subResolver struct {
-	path string
-	mu   sync.Mutex
-	name string
-	at   time.Time
+// subInfo is the traffic info Clash Verge stores for a remote profile, taken
+// from the subscription's subscription-userinfo header when Verge updates it.
+// total is the account quota; upload+download is the provider-side usage.
+type subInfo struct {
+	name     string
+	uid      string
+	total    int64
+	upload   int64
+	download int64
+	expire   int64
+	updated  int64
 }
 
-// get returns the active Clash Verge profile name, re-reading at most every 30s.
-func (s *subResolver) get() string {
+func (i subInfo) used() int64 { return i.upload + i.download }
+
+type subResolver struct {
+	path  string
+	mu    sync.Mutex
+	infos map[string]subInfo // by profile name
+	cur   subInfo
+	at    time.Time
+}
+
+// get returns the active Clash Verge profile name.
+func (s *subResolver) get() string { return s.current().name }
+
+// current returns the info of the profile Verge is currently using.
+func (s *subResolver) current() subInfo {
 	if s.path == "" {
-		return ""
+		return subInfo{}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if time.Since(s.at) < 30*time.Second {
-		return s.name
+	s.refresh()
+	return s.cur
+}
+
+// info returns the info of the named subscription; empty name means current.
+func (s *subResolver) info(name string) subInfo {
+	if name == "" {
+		return s.current()
+	}
+	if s.path == "" {
+		return subInfo{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	if i, ok := s.infos[name]; ok {
+		return i
+	}
+	return s.cur
+}
+
+// refresh re-reads profiles.yaml at most every 30s. A failed read keeps the
+// last good data but still bumps at, so a missing file doesn't cause a read
+// storm (same behaviour as the old name-only resolver).
+func (s *subResolver) refresh() {
+	if s.infos != nil && time.Since(s.at) < 30*time.Second {
+		return
 	}
 	s.at = time.Now()
 	data, err := os.ReadFile(s.path)
 	if err != nil {
-		return s.name
+		if s.infos == nil {
+			s.infos = map[string]subInfo{}
+		}
+		return
 	}
-	cur := ""
-	names := map[string]string{}
-	uid := ""
-	for _, line := range strings.Split(string(data), "\n") {
+	curUID, byUID, byName := parseProfiles(string(data))
+	s.infos = byName
+	if i, ok := byUID[curUID]; ok {
+		s.cur = i
+	} else if curUID != "" {
+		s.cur = subInfo{uid: curUID, name: curUID}
+	} else {
+		s.cur = subInfo{}
+	}
+}
+
+// parseProfiles reads current / items[].name / items[].extra from Verge's
+// profiles.yaml. extra is indented deeper than the item-level keys, so the
+// item's updated timestamp is only taken outside the extra block.
+func parseProfiles(data string) (string, map[string]subInfo, map[string]subInfo) {
+	num := func(s string) int64 {
+		v, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		return v
+	}
+	curUID, uid := "", ""
+	inExtra := false
+	item := subInfo{}
+	byUID, byName := map[string]subInfo{}, map[string]subInfo{}
+	save := func() {
+		if uid == "" {
+			return
+		}
+		byUID[uid] = item
+		if item.name != "" {
+			byName[item.name] = item
+		}
+	}
+	for _, line := range strings.Split(data, "\n") {
 		t := strings.TrimSpace(line)
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
 		if strings.HasPrefix(t, "current:") {
-			cur = strings.TrimSpace(strings.TrimPrefix(t, "current:"))
+			curUID = strings.TrimSpace(strings.TrimPrefix(t, "current:"))
 			continue
 		}
 		if strings.HasPrefix(t, "- uid:") {
+			save()
 			uid = strings.TrimSpace(strings.TrimPrefix(t, "- uid:"))
+			item = subInfo{uid: uid}
+			inExtra = false
 			continue
 		}
-		if uid != "" && strings.HasPrefix(t, "name:") {
-			n := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
-			if n != "" && n != "null" {
-				names[uid] = n
+		if uid == "" {
+			continue
+		}
+		if indent <= 2 && !strings.HasPrefix(t, "- ") {
+			inExtra = false
+		}
+		switch {
+		case strings.HasPrefix(t, "name:"):
+			if n := strings.TrimSpace(strings.TrimPrefix(t, "name:")); n != "" && n != "null" {
+				item.name = n
 			}
-			uid = ""
+		case t == "extra:" || strings.HasPrefix(t, "extra:"):
+			inExtra = true
+		case strings.HasPrefix(t, "updated:") && !inExtra:
+			item.updated = num(strings.TrimPrefix(t, "updated:"))
+		case inExtra && strings.HasPrefix(t, "upload:"):
+			item.upload = num(strings.TrimPrefix(t, "upload:"))
+		case inExtra && strings.HasPrefix(t, "download:"):
+			item.download = num(strings.TrimPrefix(t, "download:"))
+		case inExtra && strings.HasPrefix(t, "total:"):
+			item.total = num(strings.TrimPrefix(t, "total:"))
+		case inExtra && strings.HasPrefix(t, "expire:"):
+			item.expire = num(strings.TrimPrefix(t, "expire:"))
 		}
 	}
-	if n, ok := names[cur]; ok {
-		s.name = n
-	} else if cur != "" {
-		s.name = cur
-	}
-	return s.name
+	save()
+	return curUID, byUID, byName
 }
 
 // ---- mihomo client ----
@@ -1320,27 +1416,37 @@ func main() {
 		})
 	})
 
-	// /api/quota 只算「当前计费周期」（按 reset-tz 的每月 1 号 0 点起），
-	// 面板的额度进度条和「本月 / 上月」预设都用它给的边界。
+	// /api/quota 有两套数：
+	//   - sub_total / sub_used 来自 Clash Verge 的 profiles.yaml（订阅站的
+	//     subscription-userinfo，订阅更新时才刷新），用于显示总额度和剩余；
+	//   - used 是本工具按 reset-tz 月界统计的本机代理流量（倍率折算），
+	//     同时给「本月 / 上月」预设提供边界。
 	mux.HandleFunc("/api/quota", func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		from, end, prev := periodBounds(now, resetLoc)
 		next := time.Unix(from, 0).In(resetLoc).AddDate(0, 1, 0).Unix()
+		qsub := r.URL.Query().Get("f_sub")
+		if qsub == "all" {
+			qsub = ""
+		}
+		si := subs.info(qsub)
 		up, down := int64(0), int64(0)
-		if quota > 0 {
+		if quota > 0 || si.total > 0 {
 			var filters []filter
-			if sub := r.URL.Query().Get("f_sub"); sub != "" {
-				filters = append(filters, filter{Dim: "sub", Vals: []string{sub}})
+			if qsub != "" {
+				filters = append(filters, filter{Dim: "sub", Vals: []string{qsub}})
 			}
-			// 额度只算代理流量（DIRECT 不消耗订阅），并按节点倍率折算
+			// 本机用量只算代理流量（DIRECT 不消耗订阅），并按节点倍率折算
 			res := queryFn("sub", filters, true, true, from, end, 0)
 			up, down = res.up, res.down
 		}
 		writeJSON(w, map[string]any{
 			"quota": quota, "used": up + down, "up": up, "down": down,
 			"start": from, "end": end, "prev_start": prev, "next_start": next,
-			"reset_tz": resetLoc.String(), "sub": r.URL.Query().Get("f_sub"),
-			"weighted": true,
+			"reset_tz": resetLoc.String(), "sub": qsub, "weighted": true,
+			"sub_name": si.name, "sub_total": si.total, "sub_used": si.used(),
+			"sub_up": si.upload, "sub_down": si.download,
+			"sub_updated": si.updated, "sub_expire": si.expire,
 		})
 	})
 

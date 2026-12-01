@@ -627,29 +627,51 @@ async function loadQuota() {
 function renderQuota() {
   const el = $('s-quota');
   const q = curQuota;
-  if (!q || !q.quota) { el.hidden = true; el.innerHTML = ''; return; }
+  const clashTotal = q && q.sub_total ? q.sub_total : 0;
+  const clashUsed = q ? q.sub_used || 0 : 0;
+  const localQuota = q && q.quota ? q.quota : 0;
+  const localUsed = q ? q.used || 0 : 0;
+  if (!q || (!clashTotal && !localQuota)) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
-  const used = q.used || 0, quota = q.quota;
-  const pct = used / quota * 100;
-  const elapsed = Math.max(0, q.end - q.start);
-  let tail = '';
-  if (used >= quota) {
-    tail = ' · <b>已超额</b>';
-  } else if (used > 0 && elapsed > 3600) {
-    const etaSec = (quota - used) / (used / elapsed);
-    // 按当前速度在本周期内用不完就不预测（跨过重置点就没有意义了）
-    const nextReset = q.next_start || (q.start + 31 * 86400);
-    if (etaSec < 366 * 86400 && q.end + etaSec < nextReset) {
-      const d = new Date((q.end + etaSec) * 1000);
-      tail = ` · 预计 <b>${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}</b> 耗尽`;
+
+  // 优先用 Clash Verge 读到的订阅额度；没配 -sub-file 时才退回手动 -quota。
+  const fromClash = clashTotal > 0;
+  const total = fromClash ? clashTotal : localQuota;
+  const used = fromClash ? clashUsed : localUsed;
+  const remain = Math.max(0, total - used);
+  const pct = total ? used / total * 100 : 0;
+
+  let label, extra = '';
+  if (fromClash) {
+    label = `<b>${escapeHtml(q.sub_name || '订阅')}</b> 总额度 <b>${fmt(total)}</b>`
+      + ` · 剩余 <b>${fmt(remain)}</b> · 已用 ${fmt(used)} (${pct.toFixed(1)}%)`
+      + (used >= total ? ' · <b>已超额</b>' : '')
+      + (q.sub_updated ? ` · Clash 更新于 ${fmtTime(q.sub_updated * 1000)}` : '');
+    if (localUsed) extra += `本机本月 ${fmt(localUsed)}（仅代理·倍率折算）`;
+    if (q.sub_expire) extra += (extra ? ' · ' : '') + `到期 ${fmtTime(q.sub_expire * 1000)}`;
+  } else {
+    const elapsed = Math.max(0, q.end - q.start);
+    let tail = used >= total ? ' · <b>已超额</b>' : '';
+    if (!tail && used > 0 && elapsed > 3600) {
+      const etaSec = (total - used) / (used / elapsed);
+      // 按当前速度在本周期内用不完就不预测（跨过重置点就没有意义了）
+      const nextReset = q.next_start || (q.start + 31 * 86400);
+      if (etaSec < 366 * 86400 && q.end + etaSec < nextReset) {
+        const d = new Date((q.end + etaSec) * 1000);
+        tail = ` · 预计 <b>${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}</b> 耗尽`;
+      }
     }
+    const tz = q.reset_tz && q.reset_tz !== 'Local' ? `（${q.reset_tz}）` : '';
+    label = `本月额度 <b>${fmt(used)}</b> / ${fmt(total)} · ${pct.toFixed(1)}%${tail}`;
+    extra = `每月 1 号 0 点重置${tz} · 仅计代理流量`;
   }
-  const tz = q.reset_tz && q.reset_tz !== 'Local' ? `（${q.reset_tz}）` : '';
-  el.classList.toggle('over', used >= quota);
-  el.innerHTML = `<span>本月额度 <b>${fmt(used)}</b> / ${fmt(quota)} · ${pct.toFixed(1)}%${tail}</span>`
+  el.classList.toggle('over', used >= total);
+  el.innerHTML = `<span>${label}</span>`
     + `<span class="quota-bar"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i></span>`
-    + `<span>每月 1 号 0 点重置${tz} · 仅计代理流量</span>`;
-  el.title = '口径：仅代理流量，按节点倍率折算；周期由服务端 -reset-tz 决定';
+    + (extra ? `<span>${extra}</span>` : '');
+  el.title = fromClash
+    ? '总额度 / 已用来自 Clash Verge 的订阅信息（subscription-userinfo，只在订阅更新时刷新）；剩余 = 总额度 − 已用。本机本月是本工具按代理流量、节点倍率折算的统计。'
+    : '口径：仅代理流量，按节点倍率折算；周期由服务端 -reset-tz 决定';
 }
 
 // ---- 柱状图 ----

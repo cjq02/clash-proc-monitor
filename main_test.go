@@ -300,3 +300,73 @@ func TestLoadEnvFile(t *testing.T) {
 		t.Errorf("missing file: n=%d err=%v, want 0/nil", missing, err)
 	}
 }
+
+func TestParseProfiles(t *testing.T) {
+	const yaml = `# Profiles Config for Clash Verge
+
+current: R4YVSd88lG4g
+items:
+- uid: Merge
+  type: merge
+  name: null
+  file: Merge.yaml
+  updated: 1758719888
+- uid: R4YVSd88lG4g
+  type: remote
+  name: trojanflare
+  desc: ''
+  url: https://example.com/sub
+  selected:
+  - name: GLOBAL
+    now: DIRECT
+  extra:
+    upload: 0
+    download: 241547792
+    total: 107577494524
+    expire: 1898726400
+  updated: 1796100950
+  option:
+    allow_auto_update: true
+- uid: Rgkrxen3wgsv
+  type: remote
+  name: xsus
+  extra:
+    upload: 7098583209
+    download: 40710379829
+    total: 201863462912
+    expire: 0
+  updated: 1796106244
+`
+	cur, byUID, byName := parseProfiles(yaml)
+	if cur != "R4YVSd88lG4g" {
+		t.Errorf("current = %q", cur)
+	}
+	got, ok := byUID[cur]
+	if !ok || got.name != "trojanflare" {
+		t.Fatalf("current item = %+v, ok=%v", got, ok)
+	}
+	if got.total != 107577494524 || got.used() != 241547792 || got.expire != 1898726400 || got.updated != 1796100950 {
+		t.Errorf("trojanflare info = %+v", got)
+	}
+	xsus := byName["xsus"]
+	if xsus.total != 201863462912 || xsus.used() != 47808963038 || xsus.updated != 1796106244 {
+		t.Errorf("xsus info = %+v", xsus)
+	}
+
+	// subResolver: 按名字查另一个订阅，空名字取当前
+	dir := t.TempDir()
+	path := filepath.Join(dir, "profiles.yaml")
+	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := &subResolver{path: path}
+	if name := s.get(); name != "trojanflare" {
+		t.Errorf("get() = %q, want trojanflare", name)
+	}
+	if i := s.info("xsus"); i.total != 201863462912 {
+		t.Errorf("info(xsus).total = %d", i.total)
+	}
+	if i := s.info(""); i.total != 107577494524 {
+		t.Errorf("info(\"\").total = %d", i.total)
+	}
+}
