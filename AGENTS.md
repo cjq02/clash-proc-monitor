@@ -138,7 +138,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - 本机 3306 和 13306 都被别的进程占着，所以隧道端口用 **13360**
   - 隧道状态：`Get-NetTCPConnection -LocalPort 13360 -State Listen`；日志 `autostart\mysql-tunnel.log`
 - mihomo secret 用 `D:\me\docs\clash-proc-monitor\mihomo_secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
-- 配置：2026-12-01 起启动脚本只传 `-env-file "D:\me\docs\clash-proc-monitor\clash-monitor.env"`（仓库外，含明文密码），`launch-18081.ps1` 只负责等 13360 隧道 + 检查 `CPM_MYSQL_DSN` 存在，然后把 exe 前台拉起。**改了 `.env` 要重启任务才生效**；`.env` 丢了脚本会直接 `throw`（否则程序静默退回 JSONL）。生成命令和脚本全文见 `docs/env-config.md`
+- 配置：2026-12-01 起启动脚本只传 `-env-file "D:\me\docs\clash-proc-monitor\.env"`（仓库外，含明文密码），`launch-18081.ps1` 只负责等 13360 隧道 + 检查 `CPM_MYSQL_DSN` 存在，然后把 exe 前台拉起。**改了 `.env` 要重启任务才生效**；`.env` 丢了脚本会直接 `throw`（否则程序静默退回 JSONL）。生成命令和脚本全文见 `docs/env-config.md`
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 
@@ -148,12 +148,13 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
   - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
-- 启动参数：**只剩 `-env-file "D:\me\docs\clash-proc-monitor\clash-monitor.env"`**（2026-11-30 改，`start-monitor.cmd` 里就这一条；配置全在 `.env`，见 `docs/env-config.md`）
+- 启动参数：**只剩 `-env-file "D:\me\docs\clash-proc-monitor\clash-monitor.env"`**（2026-11-30 改，`start-monitor.cmd` 里就这一条；配置全在环境文件，见 `docs/env-config.md`）
+  - **文件名待统一**：约定是 `.env`（A 机 2026-12-01 已改），B 机目前仍叫 `clash-monitor.env`；下次登录时把文件改成 `.env` 并同步 `start-monitor.cmd` 的 `ENV_FILE`，两者要同时改
   - 原写法是在 cmd 里读 `mysql_app_secret.txt` / `traffic-monitor\secret.txt` 再拼 `-listen`/`-device`/`-mysql-dsn`；现在这些值在 `.env`：`CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`（**3306 是 ssh-tunnels 的本地转发端口**，不是公网）
   - `.env` 丢了的话程序会**静默退回 JSONL**（`storage: jsonl`），所以 cmd 里有个 `if not exist` 守卫，宁可让任务失败重试
   - MySQL 一挂 exe 会直接 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来
   - 依赖顺序：`ssh-tunnels` 和 `clash-proc-monitor` 都在登录时触发、没延迟，监控可能比隧道先起来；任务失败会自动重启 3 次（间隔 1 分钟），一般第二轮就好。连续几天不对就查 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log`
-- mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401），写在 `clash-monitor.env` 的 `MIHOMO_SECRET`
+- mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401），写在环境文件（B 机目前仍是 `clash-monitor.env`）的 `MIHOMO_SECRET`
 - 改了 `.env` 要重启任务才生效；确认生效看日志首行 `env: loaded N vars from ...`
 - Clash Verge 侧改动：`verge.yaml` 的 `enable_external_controller: true`、`profiles/Merge.yaml` 加 `find-process-mode: always`；两者的 `.bak_autostart_setup` 备份留在原目录
 

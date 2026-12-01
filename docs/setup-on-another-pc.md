@@ -27,7 +27,7 @@ D:\me\docs\clash-proc-monitor\mihomo_secret.txt
 ```
 
 > 位置不一致也行，改第 4 步里的路径就行。**不要把这两个密码文件提交到 git。**
-> 生成出来的 `clash-monitor.env` 同样含明文密码，放在仓库外、别进 git。
+> 生成出来的 `.env` 同样含明文密码，放在仓库外、别进 git。
 
 ---
 
@@ -83,8 +83,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "D:\me\docs\clash-proc-monitor\aut
 
 ```powershell
 $docs = 'D:\me\docs\clash-proc-monitor'
-Copy-Item '<项目目录>\.env.example' "$docs\clash-monitor.env"
-notepad "$docs\clash-monitor.env"
+Copy-Item '<项目目录>\.env.example' "$docs\.env"
+notepad "$docs\.env"
 ```
 
 至少填这四项（其余保持默认即可）：
@@ -100,13 +100,13 @@ notepad "$docs\clash-monitor.env"
 
 ```powershell
 cd <项目目录>
-.\clash-proc-monitor.exe -env-file D:\me\docs\clash-proc-monitor\clash-monitor.env
+.\clash-proc-monitor.exe -env-file D:\me\docs\clash-proc-monitor\.env
 ```
 
 启动日志里应该看到：
 
 ```
-env: loaded N vars from D:\me\docs\clash-proc-monitor\clash-monitor.env
+env: loaded N vars from D:\me\docs\clash-proc-monitor\.env
 storage: mysql
 clash-proc-monitor listening on http://127.0.0.1:18081/ (...) poll=100ms, flush=15s
 ```
@@ -159,7 +159,7 @@ sh.Run cmd, 0, False
 ```vb
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = "<项目目录>"
-sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\docs\clash-proc-monitor\clash-monitor.env""", 0, False
+sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\docs\clash-proc-monitor\.env""", 0, False
 ```
 
 > 这个最简版**不检查 `.env`**：文件丢了程序会静默退回 JSONL。要更稳就照 `docs/env-config.md`
@@ -176,12 +176,12 @@ sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\docs\clash-p
 
 ## 7. 参数速查
 
-下面这些值现在都写在 `clash-monitor.env` 里（变量名 = `CPM_` + 参数名大写、`-` → `_`），
+下面这些值现在都写在 `.env` 里（变量名 = `CPM_` + 参数名大写、`-` → `_`），
 启动脚本只传 `-env-file`。临时调试时命令行参数仍然优先。
 
 | 参数 | `.env` 变量 | 本机取值 | 说明 |
 |---|---|---|---|
-| `-env-file` | — | `D:\me\docs\clash-proc-monitor\clash-monitor.env` | 唯一要传的命令行参数；`-env-file ""` 禁用 |
+| `-env-file` | — | `D:\me\docs\clash-proc-monitor\.env` | 唯一要传的命令行参数；`-env-file ""` 禁用 |
 | `-listen` | `CPM_LISTEN` | `127.0.0.1:18081` | 面板地址；8080/18080 在本机被别的程序占过（18888 是已下线的旧面板，别用） |
 | `-mihomo` | `CPM_MIHOMO` | `http://127.0.0.1:9097` | external controller 地址 |
 | `-secret` | `MIHOMO_SECRET`（兼容老名字） | 本机 secret | 写在 `.env` 里 |

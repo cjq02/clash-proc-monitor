@@ -10,9 +10,9 @@
 
 | 项 | 值 |
 |---|---|
-| 配置文件 | `D:\me\docs\clash-proc-monitor\clash-monitor.env`（**仓库外**，含明文密码） |
+| 配置文件 | `D:\me\docs\clash-proc-monitor\.env`（**仓库外**，含明文密码） |
 | 模板 | 仓库里的 `.env.example` |
-| 备份 | 复制一份 `clash-monitor.env.bak-<日期>` 放同目录；别进 git / 网盘 |
+| 备份 | 复制一份 `.env.bak-<日期>` 放同目录；别进 git / 网盘 |
 | 路径 | 值按字面量读，**没有 `%APPDATA%` / `$HOME` 展开**，一律写绝对路径 |
 | 禁用 | `-env-file ""` |
 
@@ -20,7 +20,7 @@
 
 ## B 机（CJQ-HOME）— 已完成 2026-11-30
 
-- `clash-monitor.env`：`CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`
+- `clash-monitor.env`（**文件名待统一成 `.env`**，见本节末）：`CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`
 - `D:\me\docs\clash-proc-monitor\start-monitor.cmd`：
 
 ```bat
@@ -39,14 +39,18 @@ if not exist "%ENV_FILE%" (
 > `if not exist` 那句别删：`.env` 丢了的话程序会退回 JSONL 本地模式，**不报错**，面板只会看到
 > `storage: jsonl`，历史数据全不见。宁可让任务失败重试。
 
+> **文件名**：2026-12-01 起统一叫 `.env`（A 机已改）。B 机的文件目前还是 `clash-monitor.env`，
+> `start-monitor.cmd` 也指向它；下次登录 B 时把文件改名，**同时**改上面那句 `ENV_FILE`，
+> 只改一处会启动失败（守卫直接 exit 1）。
+
 ## A 机（CJQ-LAPTOP）— 已完成 2026-12-01
 
-- `D:\me\docs\clash-proc-monitor\clash-monitor.env`（仓库外，778 B）：
+- `D:\me\docs\clash-proc-monitor\.env`（仓库外，778 B）：
   `CPM_LISTEN=127.0.0.1:18081`、`CPM_MIHOMO=http://127.0.0.1:9097`、`MIHOMO_SECRET=<64 位>`、
   `CPM_DEVICE=CJQ-LAPTOP`、`CPM_SUB_FILE=C:\Users\Lenovo\AppData\Roaming\...\profiles.yaml`、
   `CPM_INTERVAL=100ms`、`CPM_FLUSH=15s`、`CPM_RETAIN=48h`、`CPM_RESET_TZ=local`、
   `CPM_MYSQL_DSN=...tcp(127.0.0.1:13360)...`。`CPM_QUOTA` 留成注释（没配额）。
-- 生成命令（重装时照抄；会先把已有的 `.env` 备份成 `clash-monitor.env.bak-<时间>`）：
+- 生成命令（重装时照抄；会先把已有的 `.env` 备份成 `.env.bak-<时间>`）：
 
 ```powershell
 $docs = 'D:\me\docs\clash-proc-monitor'
@@ -54,6 +58,7 @@ $pass = (Get-Content "$docs\mysql_app_secret.txt" -Raw).Trim()
 $sec  = (Get-Content "$docs\mihomo_secret.txt" -Raw).Trim()      # 64 位
 $sub  = "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml"
 if (-not (Test-Path $sub)) { throw "profiles.yaml not found: $sub" }
+if (Test-Path "$docs\.env") { Copy-Item "$docs\.env" "$docs\.env.bak-$(Get-Date -f yyyyMMdd-HHmmss)" }
 
 $lines = @(
   '# clash-proc-monitor 本机配置（A: CJQ-LAPTOP）',
@@ -76,8 +81,8 @@ $lines = @(
   '# A 机的 MySQL 走 Startup 拉起的 SSH 隧道：127.0.0.1:13360 -> cjq.tencent:3306',
   "CPM_MYSQL_DSN=clash:$pass@tcp(127.0.0.1:13360)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
 )
-[IO.File]::WriteAllText("$docs\clash-monitor.env", (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
-(Get-Content "$docs\clash-monitor.env" -Raw) -replace 'clash:[^@]+@', 'clash:***@'
+[IO.File]::WriteAllText("$docs\.env", (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+(Get-Content "$docs\.env" -Raw) -replace 'clash:[^@]+@', 'clash:***@'
 ```
 
 > 四项**必须和 B 机不同**：`CPM_DEVICE`、`MIHOMO_SECRET`、`CPM_MYSQL_DSN` 的端口（A 是 `13360`）、
@@ -98,13 +103,13 @@ $lines = @(
 # Used by the "ClashProcMonitorAutostart" scheduled task.
 #
 # All settings (listen address, device name, mihomo secret, MySQL DSN, sampling
-# intervals) live in clash-monitor.env and are passed with -env-file only.
-# The env file is outside the repo: D:\me\docs\clash-proc-monitor\clash-monitor.env
+# intervals) live in .env and are passed with -env-file only.
+# The env file is outside the repo: D:\me\docs\clash-proc-monitor\.env
 # See docs/env-config.md in the repo.
 
 $ErrorActionPreference = 'Stop'
 
-$envFile = 'D:\me\docs\clash-proc-monitor\clash-monitor.env'
+$envFile = 'D:\me\docs\clash-proc-monitor\.env'
 $exe     = 'D:\me\git\clash-proc-monitor\clash-proc-monitor.exe'
 $work    = 'D:\me\git\clash-proc-monitor'
 
@@ -158,7 +163,7 @@ curl.exe 127.0.0.1:18081/api/health
 
 | 检查 | 结果 |
 |---|---|
-| 进程命令行 | `"clash-proc-monitor.exe" -env-file D:\me\docs\clash-proc-monitor\clash-monitor.env`（没有别的参数） |
+| 进程命令行 | `"clash-proc-monitor.exe" -env-file D:\me\docs\clash-proc-monitor\.env`（没有别的参数） |
 | `/api/health` | `device=CJQ-LAPTOP`、`storage=mysql`、`sub=xsus`、`ok=true` |
 | 最近 3 分钟 | 13.1 MB（1.3 MB 上传 + 11.8 MB 下载），说明 secret / DSN 都生效 |
 | 守卫 | 临时把 `.env` 改名再跑脚本，报 `missing env file:` 并退出（不会退回 JSONL） |
