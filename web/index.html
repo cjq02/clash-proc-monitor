@@ -178,8 +178,13 @@
   #chart { display: block; width: 100%; height: 176px; }
   #chart text { fill: var(--dim); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   #chart .grid { stroke: #1c242e; stroke-width: 1; }
+  #chart .bar { transition: opacity .12s ease; }
+  /* 悬停时其余柱子压暗，当前这根保持原色 + 描边，一眼能看出在看哪根 */
+  #chart.hovering .bar { opacity: .28; }
+  #chart.hovering .bar.hot { opacity: 1; }
   #chart .hover-line { stroke: #6aa8ff; stroke-width: 1; opacity: .5; }
-  #chart .hover-cap { fill: #6aa8ff; opacity: .12; }
+  #chart .hover-cap { fill: #6aa8ff; opacity: .08; }
+  #chart .hover-bar { fill: #6aa8ff1a; stroke: #8fc0ff; stroke-width: 1.5; filter: drop-shadow(0 0 5px #6aa8ff99); }
   .legend { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 12px; min-width: 0; color: var(--dim); font-size: 11.5px; }
   .chart-card .head-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 132px; }
@@ -192,7 +197,7 @@
   }
   .chart-empty[hidden] { display: none; }
   .chart-tip {
-    position: absolute; z-index: 5; pointer-events: none; transform: translate(-50%, 0);
+    position: absolute; z-index: 5; pointer-events: none;
     background: #0b1016f2; border: 1px solid #2a3644; border-radius: 8px; padding: 6px 9px;
     font-size: 11.5px; line-height: 1.6; color: #cfd8e3; white-space: nowrap;
     box-shadow: 0 8px 24px #0008;
@@ -785,6 +790,7 @@ function drawChart() {
   const wrap = $('chart-wrap');
   const tip = $('chart-tip');
   tip.hidden = true;
+  svg.classList.remove('hovering');   // 5 秒自动刷新时旧的高亮节点会被 innerHTML 换掉，别留下全暗状态
 
   const pts = chartData && chartData.points ? chartData.points : [];
   const hasData = pts.some(p => p.up || p.down);
@@ -836,6 +842,7 @@ function drawChart() {
       ? p.segs.map(s => ({ label: s.label, v: s.up + s.down, color: colorOf.get(s.label) || CHART_OTHER_COLOR }))
         .sort((a, b) => (orderOf.get(a.label) ?? 99) - (orderOf.get(b.label) ?? 99))
       : [{ label: '', v: total, color: '#3a4553' }];
+    out.push(`<g class="bar" data-i="${i}">`);
     let cum = 0;                                  // 已经堆上去的流量，从下往上画
     for (const s of segs) {
       if (!s.v) continue;
@@ -846,43 +853,69 @@ function drawChart() {
       out.push(`<rect x="${x}" y="${y1}" width="${w}" height="${Math.max(0.5, h)}"`
         + ` rx="${Math.min(rx, h / 2)}" fill="${s.color}"/>`);
     }
+    out.push(`</g>`);
   }
-  // 悬停：一根竖线 + 整列高亮
+  // 悬停：整列淡色带 + 竖线 + 当前柱子的描边（描边和提示框都在柱子之上）
   out.push(`<g id="chart-hover" style="display:none">`
     + `<rect class="hover-cap" x="0" y="${pad.t}" width="${bw}" height="${ph}"/>`
-    + `<line class="hover-line" x1="0" x2="0" y1="${pad.t}" y2="${baseY}"/></g>`);
+    + `<line class="hover-line" x1="0" x2="0" y1="${pad.t}" y2="${baseY}"/>`
+    + `<rect class="hover-bar" x="0" y="0" width="0" height="0"/></g>`);
   out.push(`<rect id="chart-hit" x="${pad.l}" y="${pad.t}" width="${pw}" height="${ph}" fill="transparent"/>`);
 
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.setAttribute('width', W);
   svg.setAttribute('height', H);
   svg.innerHTML = out.join('');
-  bindChartHover(pad, bw, n, W);
+  bindChartHover(pad, bw, n, W, pts, y, baseY, gap);
 }
 
-function bindChartHover(pad, bw, n, W) {
+function bindChartHover(pad, bw, n, W, pts, y, baseY, gap) {
   const svg = $('chart');
   const wrap = $('chart-wrap');
   const tip = $('chart-tip');
   const hover = svg.querySelector('#chart-hover');
-  const cap = hover.querySelector('rect');
-  const line = hover.querySelector('line');
+  const cap = hover.querySelector('.hover-cap');
+  const line = hover.querySelector('.hover-line');
+  const hotRect = hover.querySelector('.hover-bar');
+  let hotBar = null;
 
-  const hide = () => { hover.style.display = 'none'; tip.hidden = true; };
+  const hide = () => {
+    hover.style.display = 'none';
+    tip.hidden = true;
+    svg.classList.remove('hovering');
+    if (hotBar) hotBar.classList.remove('hot');
+    hotBar = null;
+  };
   const move = ev => {
     const box = svg.getBoundingClientRect();
     const x = (ev.clientX - box.left) * (W / box.width);
     const i = Math.floor((x - pad.l) / bw);
     if (i < 0 || i >= n) { hide(); return; }
-    const p = chartData.points[i];
+    const p = pts[i];
     const cx = pad.l + i * bw + bw / 2;
+    const total = p.up + p.down;
+    const topY = total ? y(total) : baseY;
+    const barX = pad.l + i * bw + gap / 2;
+    const barW = Math.max(1, bw - gap);
     cap.setAttribute('x', pad.l + i * bw);
     line.setAttribute('x1', cx);
     line.setAttribute('x2', cx);
+    hotRect.setAttribute('x', barX - 2);
+    hotRect.setAttribute('y', topY - 2);
+    hotRect.setAttribute('width', barW + 4);
+    hotRect.setAttribute('height', Math.max(2, baseY - topY + 4));
+    hotRect.style.display = total ? '' : 'none';
     hover.style.display = '';
+    // 当前柱子保持高亮，其余压暗
+    svg.classList.add('hovering');
+    const g = svg.querySelector(`.bar[data-i="${i}"]`);
+    if (g !== hotBar) {
+      if (hotBar) hotBar.classList.remove('hot');
+      hotBar = g;
+      if (g) g.classList.add('hot');
+    }
 
     const t0 = p.t * 1000, t1 = t0 + chartData.step * 1000;
-    const total = p.up + p.down;
     const colorOf = new Map(chartRanked.map(r => [r.label, r.color]));
     const pctText = v => {
       const pct = total ? v / total * 100 : 0;
@@ -910,12 +943,19 @@ function bindChartHover(pad, bw, n, W) {
     tip.innerHTML = html;
     tip.hidden = false;
 
-    // 提示框贴着柱子顶部，左右别超出卡片
-    const scale = svg.getBoundingClientRect().width / W;
-    const left = 14 + cx * scale;
-    const half = tip.offsetWidth / 2 + 4;
-    tip.style.left = Math.max(half, Math.min(wrap.clientWidth - half, left)) + 'px';
-    tip.style.top = '4px';
+    // 提示框贴到当前柱子的左/右侧，不盖住它（也不盖住高亮描边），同时别溢出卡片
+    const scale = box.width / W;
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    const barL = 14 + (pad.l + i * bw) * scale;
+    const barR = 14 + (pad.l + (i + 1) * bw) * scale;
+    const m = 8;
+    let left;
+    if (barR + m + tw <= wrap.clientWidth) left = barR + m;
+    else if (barL - m - tw >= 0) left = barL - m - tw;
+    else left = Math.max(0, Math.min(wrap.clientWidth - tw, (barL + barR - tw) / 2));
+    tip.style.left = left + 'px';
+    const topPx = 2 + topY * (box.height / 176);
+    tip.style.top = Math.max(2, Math.min(wrap.clientHeight - th - 2, topPx)) + 'px';
   };
 
   svg.querySelector('#chart-hit').addEventListener('mousemove', move);
