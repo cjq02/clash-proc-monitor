@@ -62,6 +62,7 @@
   - 分段是后端算的：`/api/series?dim=proc|host|rule|chain|ip`。MySQL 先取窗口内 top 8 的维度值再 `GROUP BY b, l`（其余折成「其他」，否则 IP 维度一次几千个值）；JSONL/内存走 `foldSeries` 的同一套规则（`seriesTopLabels` / `foldSegs`），两边分段之和必须等于 `up+down`。
   - 堆叠要从下往上按 `chartRanked` 的顺序累加、用 `y(cum)` 和 `y(cum+v)` 切段，别用「总量-某段」反推（之前的直连/代理版本就在这里踩过 0 高度）。
   - 曲线卡片必须 `.card.chart-card { overflow: visible; }`：`.card` 的 `overflow-x: auto` 会把 `overflow-y` 也变成 `auto`，悬停提示框一超高卡片就冒出纵向滚动条（2026-12-01 踩过）。提示框最多列 `CHART_TIP_SEGS`（5）段，其余合并成「其余 N 项」，别让它比图还高。
+  - 悬停时**提示框放在当前柱子左侧或右侧**（`#chart-tip` 不再 `translate(-50%)`，直接算 `left`），不盖住正在看的柱子；当前柱子加 `.hot` 描边 + 发光，其余 `.bar` 压暗到 `.28`（`#chart.hovering`）。`drawChart()` 开头要 `svg.classList.remove('hovering')`，否则 5 秒自动刷新时旧的 highligh 节点被 innerHTML 换掉后会留下「全暗、无高亮」状态。
 
 ## 本地开发
 
