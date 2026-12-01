@@ -42,5 +42,8 @@ while ((Get-Date) -lt $deadline) {
 if (-not $ready) { throw "tunnel 127.0.0.1:$tunnelPort not listening after 120s" }
 
 Set-Location $work
-& $exe -env-file $envFile
-exit $LASTEXITCODE
+# GUI-subsystem exe: PowerShell does not wait for it when called directly.
+# Start-Process -Wait keeps this script (and the scheduled task) alive until
+# the monitor exits, so the task's restart-on-failure still works.
+$p = Start-Process -FilePath $exe -ArgumentList @('-env-file', $envFile) -WorkingDirectory $work -Wait -PassThru
+exit $p.ExitCode

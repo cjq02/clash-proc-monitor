@@ -66,7 +66,7 @@ $env:GOPROXY = "https://goproxy.cn,direct"
 
 Stop-ScheduledTask -TaskName clash-proc-monitor
 Get-Process clash-proc-monitor -ErrorAction SilentlyContinue | Stop-Process -Force
-go build -trimpath -o clash-proc-monitor.exe .
+go build -trimpath -ldflags "-H=windowsgui" -o clash-proc-monitor.exe .
 Start-ScheduledTask -TaskName clash-proc-monitor
 ```
 
@@ -112,11 +112,11 @@ $page.Contains('chart-legend'); $page.Contains('max-width: 1560px'); $page.Conta
 - 失败时退回 Clash 缓存，面板标签变成「（Verge）」，不算故障。
 - 订阅 URL 里带 token：**不许把它或底层 HTTP 错误写进日志，也不放进任何 API 返回**；请求是**直连**发出的（和 Verge 的 `with_proxy: false` 一致），不走 Clash 代理。B 机若直连订阅域名不通，就会看到「（Verge）」标签。
 
-## 5. 可选：静默启动，别弹 cmd 窗口
+## 5. 可选：连启动器窗口也不想看到
 
-B 机的 `clash-proc-monitor` 任务动作是 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，登录时会弹出一个 cmd 控制台。**关掉这个窗口 = 杀掉监控进程，面板立刻停**：A 机 2026-12-01 实测关掉承载服务的控制台后 `/api/health` 不通，任务 `lastResult=3221225786`（`0xC000013A` STATUS_CONTROL_C_EXIT）。能关掉的窗口本身就是没静默；把窗口最小化不算。
+第 2 节的部署版 exe 用 `-H=windowsgui` 编译，**exe 本身不弹控制台，关掉启动器窗口也不会杀掉服务**。所以本节只是「连 cmd 启动器闪一下都不想看到」时才做。
 
-A 机试过给 pwsh 加 `-WindowStyle Hidden`，但 Store 版 `WindowsApps\pwsh.exe`（App Execution Alias）仍会留下可见控制台，**别照搬**。B 机走 `cmd /c`，没有这个参数，改用 VBS 包装——窗口由 WScript 以样式 0 创建，根本不显示，也就关不掉。
+背景：A 机 2026-12-01 踩过坑——控制台版 exe 附加在启动器（pwsh / cmd）的控制台上，关掉那个窗口就收到 Ctrl+C 退出，`/api/health` 不通，任务 `lastResult=3221225786`（`0xC000013A` STATUS_CONTROL_C_EXIT）。`-WindowStyle Hidden` 对 Store 版 `WindowsApps\pwsh.exe` 不可靠，别照搬。GUI 子系统已从根上解决，VBS 只是把启动器窗口也藏掉。
 
 1. 仓库 `autostart\start-monitor-hidden.vbs`（已提交，`git pull` 后就有）：
 
@@ -149,7 +149,8 @@ A 机试过给 pwsh 加 `-WindowStyle Hidden`，但 Store 版 `WindowsApps\pwsh.
 ## 6. 已知坑（今天踩过，别重踩）
 
 - 只 `git pull` 不重编 = 页面还是旧的（embed）。
-- 关掉承载监控的控制台窗口 = 杀掉服务，页面立刻停（`lastResult=3221225786` / `0xC000013A`）。静默的判据是「根本没有窗口可关」，不是「把窗口藏起来」；B 机按上一节用 VBS 包装。
+- 控制台版 exe 才会「关掉启动器窗口 = 杀掉服务」（`lastResult=3221225786` / `0xC000013A`）；部署版必须按第 2 节加 `-H=windowsgui`。VBS 包装只藏启动器窗口，救不了控制台版 exe。
+- GUI 子系统的 exe 从 cmd / PowerShell 启动时**不会被等待**，任务会立刻变 `Ready`，「失败自动重启 3 次」就失效了。A 机 `launch-18081.ps1` 已改用 `Start-Process -Wait`；B 机的 `start-monitor.cmd` 若直接跑 `clash-proc-monitor.exe -env-file ...`，要在前面加 `start /wait "" ` 才能保持任务存活。
 - `Get-ScheduledTask ... .Actions[0].Argument` 永远是空字符串，真属性是 `.Arguments`（复数），别拿它误判任务参数丢了。
 - `quota-row` 自带 `display:flex`，必须配 `.quota-row[hidden] { display:none }`，否则空行占位、曲线卡片上方多 24px 空白。
 - 曲线卡片必须 `overflow: visible`，否则 `.card { overflow-x:auto }` 会隐式把 `overflow-y` 也变成 `auto`，悬停提示框一高就冒纵向滚动条。

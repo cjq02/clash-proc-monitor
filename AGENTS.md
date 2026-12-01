@@ -70,7 +70,13 @@
 # 编译（本机 Go 装在 %LOCALAPPDATA%\Programs\go，已加入用户 PATH；新开终端才生效）
 $env:Path = "$env:LOCALAPPDATA\Programs\go\bin;$env:Path"
 $env:GOPROXY = "https://goproxy.cn,direct"   # proxy.golang.org 不通时用这个
+
+# 本地调试：控制台版，日志直接打到终端
 go build -trimpath -o clash-proc-monitor.exe .
+
+# 部署版：GUI 子系统（-H=windowsgui），exe 不弹控制台，关掉启动器窗口也不会杀掉服务
+# 两台机器的计划任务都用这条编译；日志靠启动脚本的 >> 重定向（B 机已有，A 机目前没有）
+go build -trimpath -ldflags "-H=windowsgui" -o clash-proc-monitor.exe .
 
 # 运行（secret 从 ownclash 配置里取；也可以 Copy-Item .env.example .env 后直接裸跑）
 $env:MIHOMO_SECRET = "<secret>"
@@ -193,6 +199,7 @@ B 机 `prepend`（2026-11-30 从 A 同步了前 7 条，两份规则文件里一
 
 ## 坑
 
+- **Windows 部署一律用 `-H=windowsgui` 编译**（2026-12-01）：控制台版 exe 会附加到启动器（pwsh / cmd）的控制台，关掉那个窗口就等于杀掉服务（`lastResult=3221225786` / `0xC000013A`）。GUI 子系统的 exe 不创建也不附加控制台，关启动器窗口不影响服务。`-WindowStyle Hidden` 对 Store 版 `WindowsApps\pwsh.exe` 不可靠，别指望它。本地调试仍用普通 `go build` 看日志
 - 端口 8080 / 18080 在 A 机被别的进程占着；**18888 空着但别用**（那是旧版第三方面板的端口，2026-11-30 已下线，测试统一用 **18081**）
 - **改 `-device` 不会迁移历史**：库里旧行仍挂在旧名字下，面板会多出一台设备，需要 `UPDATE traffic_minute SET device=<新名> WHERE device=<旧名>` 回填；要避免主键冲突就先确认新名字下没有行
 - **改名后下拉里仍出现旧设备名**（2026-11-30 踩过）：一是仓库根 `.env` 的 `CPM_DEVICE` 没改（改完还要重启任务），二是库里残留旧名字的行。两者都要处理，处理完 `SELECT DISTINCT device` 应该只剩真实设备
