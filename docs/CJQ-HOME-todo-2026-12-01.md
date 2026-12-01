@@ -1,19 +1,19 @@
-# B 机（CJQ-HOME）待做清单：2026-12-01 09:42 → 16:33
+# CJQ-HOME 今天要做的事（2026-12-01 09:42 → 16:33）
 
-A 机（CJQ-LAPTOP）今天已经全部完成并上线。下面按时间列出 **B 机需要做的事**；B 机不照做的话，A 机推上去的新面板和额度功能在 B 机上都看不到。
+A 机（CJQ-LAPTOP）今天已经全部完成并上线。下面把 **B 机 CJQ-HOME** 需要做的事整理成一份清单；不照做的话，今天推上去的新面板和额度功能在 B 机上都看不到。
 
 ## 总览
 
-| 时间（A 机提交） | 改动 | B 机要做 |
+| 时间（A 机提交） | 改动 | CJQ-HOME 要做 |
 |---|---|---|
-| 09:42 / 09:58 / 10:13 | `9870da3` / `75121e2` / `390714e`：`.env` 配置迁移、配置文件统一改名、部署脚本搬进仓库 | 把 B 机的 `clash-monitor.env` 改名为 `.env`，同步 `start-monitor.cmd` 的 `ENV_FILE`；可选把配置搬进仓库根 |
+| 09:42 / 09:58 / 10:13 | `9870da3` / `75121e2` / `390714e`：`.env` 配置迁移、配置文件统一改名、部署脚本搬进仓库 | `clash-monitor.env` → `.env`，同步 `start-monitor.cmd` 的 `ENV_FILE` |
 | 11:47 | `27c1a1a` / `02c2c2f`：流量曲线按维度分段、今天只画到当前时刻 | `git pull` + **重编译 exe** + 重启任务 |
 | 12:54 | `b9cd397` / `0e0059c`：页面加宽 1560px、悬停不再出纵向滚动条 | 同上（前端改动必须重编译） |
 | 12:57 | `2fd8ece` / `88347c9`：隐藏的额度行不再占位 | 同上 |
 | 14:06 | `6ac8a74` / `bc6f8b3`：悬停提示框挪到柱子旁边 + 高亮当前柱 | 同上 |
-| 16:21 | `5b753c3` / `5654fe1`：从 Clash Verge 读总额度与剩余 | B 机环境文件加 `CPM_SUB_FILE` + 重编译重启 |
+| 16:21 | `5b753c3` / `5654fe1`：从 Clash Verge 读总额度与剩余 | 环境文件加 `CPM_SUB_FILE` + 重编译重启 |
 | 16:31 | `84a6a15` / `f3c8ec9`：定时直读订阅链接，额度不再等 Clash 更新 | 同上；确认 `sub_live` |
-| 16:33 | `f8e8fcf`：新增 `docs/live-quota-2026-12-01.md` 提醒 | 阅读该文档 |
+| 16:33 | `f8e8fcf` / `b44bee0`：额度提醒与本机待办清单 | 阅读本文即可 |
 
 **不需要做**：MySQL 建表 / 数据迁移（今天只改面板和 API，表结构没动）、Clash Verge 分流规则（今天没变）、SSH 隧道配置（仍沿用 `ssh-tunnels` 的 3306 / 13306 本地转发）。
 
@@ -104,10 +104,17 @@ $page.Contains('chart-legend'); $page.Contains('max-width: 1560px'); $page.Conta
 - 柱子按当前维度（进程 / 域名 / 规则 / 节点 / IP）分色堆叠，悬停时提示框在柱子侧面、当前柱子高亮其余压暗；
 - 统计条那行显示订阅的**总额度 / 剩余 / 已用 / 额度更新于（实时）**，后面附本机本月用量。
 
-## 4. 已知坑（今天踩过，别重踩）
+## 4. 额度为什么要直读订阅链接（背景）
+
+- Clash Verge 的 `profiles.yaml` 里 `items[].extra` 带 `upload` / `download` / `total` / `expire`，但它只在 **Verge 更新订阅时**写入，数据会过期。
+- 2026-12-01 实测：同一时刻 Clash 缓存的 trojanflare 已用量是 `241547792`（≈230 MB），直接请求订阅链接读到的 `subscription-userinfo` 是 `771427445`（≈736 MB），差 500 多 MB。
+- 现在由监控程序每 5 分钟直接 GET 订阅链接读响应头（只取头、立刻关 body），不再依赖 Verge 是否更新过订阅；实时值放独立的 `live` map，30 秒重读 YAML 也不会把它冲掉。
+- 失败时退回 Clash 缓存，面板标签变成「（Verge）」，不算故障。
+- 订阅 URL 里带 token：**不许把它或底层 HTTP 错误写进日志，也不放进任何 API 返回**；请求是**直连**发出的（和 Verge 的 `with_proxy: false` 一致），不走 Clash 代理。B 机若直连订阅域名不通，就会看到「（Verge）」标签。
+
+## 5. 已知坑（今天踩过，别重踩）
 
 - 只 `git pull` 不重编 = 页面还是旧的（embed）。
 - `quota-row` 自带 `display:flex`，必须配 `.quota-row[hidden] { display:none }`，否则空行占位、曲线卡片上方多 24px 空白。
 - 曲线卡片必须 `overflow: visible`，否则 `.card { overflow-x:auto }` 会隐式把 `overflow-y` 也变成 `auto`，悬停提示框一高就冒纵向滚动条。
-- 额度直读是**直连订阅域名**（不走 Clash 代理）；B 机若直连不通，面板会退回 Clash 缓存值并标「（Verge）」，不算故障，可设 `CPM_SUB_POLL=0` 关掉。
 - 改 `.env` 后要重启任务才生效；B 机 MySQL 一挂 exe 会 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来（登录触发的 `ssh-tunnels` 任务会自动重试）。
