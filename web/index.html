@@ -28,7 +28,7 @@
     font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 26px 24px 48px; }
+  .wrap { max-width: 1560px; margin: 0 auto; padding: 26px 24px 48px; }
 
   /* ---- header ---- */
   header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
@@ -170,6 +170,9 @@
 
   /* ---- 柱状图（当天曲线） ---- */
   .chart-card .card-head { padding-bottom: 4px; }
+  /* .card 的 overflow-x:auto 会把 overflow-y 也算成 auto，悬停提示框一超高
+     卡片就冒纵向滚动条。曲线卡片里没有需要横滚的内容，直接放开。 */
+  .card.chart-card { overflow: visible; }
   .chart-wrap { position: relative; padding: 2px 14px 10px; }
   #chart { display: block; width: 100%; height: 176px; }
   #chart text { fill: var(--dim); font-size: 10.5px; font-variant-numeric: tabular-nums; }
@@ -659,6 +662,7 @@ let chartHintBase = '';
 const CHART_COLORS = ['#4f92ff', '#f0883e', '#3fb950', '#d2a8ff', '#f778ba', '#e3b341', '#39c5cf', '#a5d6ff'];
 const CHART_OTHER_COLOR = '#55606f';
 const CHART_OTHER = '其他';   // 和后端 seriesOtherSeg 一致
+const CHART_TIP_SEGS = 5;     // 提示框最多列 5 段，再多的合并成「其余 N 项」，否则撑出卡片高度
 let chartRanked = [];         // [{label,total,color}]，图例和堆叠顺序都用它
 
 const stepName = s => STEP_NAMES[s] || Math.round(s / 60) + ' 分钟';
@@ -879,17 +883,26 @@ function bindChartHover(pad, bw, n, W) {
     const t0 = p.t * 1000, t1 = t0 + chartData.step * 1000;
     const total = p.up + p.down;
     const colorOf = new Map(chartRanked.map(r => [r.label, r.color]));
+    const pctText = v => {
+      const pct = total ? v / total * 100 : 0;
+      return (pct < 10 ? pct.toFixed(1) : pct.toFixed(0)) + '%';
+    };
     let html = `<b>${fmtTime(t0)}</b> – ${fmtTime(t1).slice(-5)}<br>`;
     const segs = (p.segs || []).map(s => ({ label: s.label, v: s.up + s.down }))
       .filter(s => s.v > 0).sort((a, b) => b.v - a.v);
     if (!segs.length) {
       html += `合计 <b>${fmt(total)}</b>`;
     } else {
-      for (const s of segs) {
-        const pct = total ? s.v / total * 100 : 0;
+      for (const s of segs.slice(0, CHART_TIP_SEGS)) {
         html += `<span class="k" style="background:${colorOf.get(s.label) || CHART_OTHER_COLOR}"></span>`
           + `${escapeHtml(s.label)} <b>${fmt(s.v)}</b>`
-          + ` <span style="color:#7d8794">${pct < 10 ? pct.toFixed(1) : pct.toFixed(0)}%</span><br>`;
+          + ` <span style="color:#7d8794">${pctText(s.v)}</span><br>`;
+      }
+      const rest = segs.slice(CHART_TIP_SEGS);
+      if (rest.length) {
+        const rv = rest.reduce((a, s) => a + s.v, 0);
+        html += `<span class="k" style="background:#39424e"></span>其余 ${rest.length} 项 <b>${fmt(rv)}</b>`
+          + ` <span style="color:#7d8794">${pctText(rv)}</span><br>`;
       }
       html += `合计 <b>${fmt(total)}</b>`;
     }
