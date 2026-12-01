@@ -19,14 +19,15 @@
 | `ClashProcMonitorTunnel.vbs` | Startup 里拉起隧道的启动项 | 必须 |
 | `setup-on-another-pc.md` | 本文件 | 可选 |
 
-拷过去放在这两个位置即可（和旧机器保持一致，启动脚本里就是按这两个路径读的）：
+拷过去放在这两个位置即可（和现役机器保持一致，第 4 步生成 `.env` 时按这两个路径读）：
 
 ```
 D:\me\docs\clash-proc-monitor\mysql_app_secret.txt
 D:\me\docs\clash-proc-monitor\mihomo_secret.txt
 ```
 
-> 位置不一致也行，改启动脚本里对应的路径就行。**不要把这两个密码文件提交到 git。**
+> 位置不一致也行，改第 4 步里的路径就行。**不要把这两个密码文件提交到 git。**
+> 生成出来的 `clash-monitor.env` 同样含明文密码，放在仓库外、别进 git。
 
 ---
 
@@ -78,34 +79,45 @@ Select-String -Path "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\clas
 pwsh -NoProfile -ExecutionPolicy Bypass -File "D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1"
 ```
 
-再启动程序：
+再写这台的 `.env`（从仓库模板起步，路径和两台现役机器一致：仓库外、同目录、各自的值）：
+
+```powershell
+$docs = 'D:\me\docs\clash-proc-monitor'
+Copy-Item '<项目目录>\.env.example' "$docs\clash-monitor.env"
+notepad "$docs\clash-monitor.env"
+```
+
+至少填这四项（其余保持默认即可）：
+
+| key | 这台的取值 |
+|---|---|
+| `MIHOMO_SECRET` | 本机 mihomo 的 secret（第 3 步查到的；**别抄别的机器**） |
+| `CPM_DEVICE` | `hostname` 的输出，**不能和 `CJQ-LAPTOP` / `CJQ-HOME` 重名** |
+| `CPM_SUB_FILE` | `C:\Users\<用户>\AppData\Roaming\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`（绝对路径，程序不做 `%APPDATA%` 展开） |
+| `CPM_MYSQL_DSN` | `clash:<密码>@tcp(127.0.0.1:13360)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s`（13360 是隧道本地端口） |
+
+再启动：
 
 ```powershell
 cd <项目目录>
-
-$env:MIHOMO_SECRET = (Get-Content D:\me\docs\clash-proc-monitor\mihomo_secret.txt -Raw).Trim()
-$pass = (Get-Content D:\me\docs\clash-proc-monitor\mysql_app_secret.txt -Raw).Trim()
-
-.\clash-proc-monitor.exe `
-  -listen 127.0.0.1:18081 `
-  -device <新机器名> `
-  -sub-file "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml" `
-  -mysql-dsn "clash:$pass@tcp(127.0.0.1:13360)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s"
+.\clash-proc-monitor.exe -env-file D:\me\docs\clash-proc-monitor\clash-monitor.env
 ```
 
 启动日志里应该看到：
 
 ```
+env: loaded N vars from D:\me\docs\clash-proc-monitor\clash-monitor.env
 storage: mysql
 clash-proc-monitor listening on http://127.0.0.1:18081/ (...) poll=100ms, flush=15s
 ```
 
-- `storage: mysql` → DSN 生效了
+- `env: loaded ...` 的 N > 0 → `.env` 真读到了（没有这行 = 路径写错 / 文件不存在）
+- `storage: mysql` → `CPM_MYSQL_DSN` 生效了
 - `flush=15s` → 配了 DSN 后落盘间隔自动从 60s 缩到 15s（upsert 幂等，重写不会重复计数）
-- 如果 `mysql: ...` 直接退出 → 密码错 / 网络不通 / 用户无权限，按报错处理
+- 如果 `mysql: ...` 直接退出 → 密码错 / 隧道没通 / 用户无权限，按报错处理
 
-> `<新机器名>` 用 `hostname` 的输出即可。**不要和已有机器重名**（现有设备是 `CJQ-LAPTOP`、`CJQ-HOME`），
-> 同名会把两台机器的数据混成一个设备，面板里分不开。
+> **`.env` 丢了不会报错**：程序会静默退回本地 JSONL（`storage: jsonl`），面板看不到历史。
+> 所以自启脚本里要检查文件存在（见 6b / `docs/env-config.md`）。
 
 ---
 
@@ -142,28 +154,17 @@ cmd = """" & ps & """ -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Fi
 sh.Run cmd, 0, False
 ```
 
-**6b. 采集程序**：`ClashProcMonitor.vbs`，把 `<...>` 换成实际值
+**6b. 采集程序**：`ClashProcMonitor.vbs`，把 `<项目目录>` 换成实际值
 
 ```vb
-Set fso = CreateObject("Scripting.FileSystemObject")
-Set sh  = CreateObject("WScript.Shell")
-
-exe  = "<项目目录>\clash-proc-monitor.exe"
-prof = sh.ExpandEnvironmentStrings("%APPDATA%") & "\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml"
-
-secret    = Trim(fso.OpenTextFile("D:\me\docs\clash-proc-monitor\mihomo_secret.txt", 1).ReadAll)
-mysqlPass = Trim(fso.OpenTextFile("D:\me\docs\clash-proc-monitor\mysql_app_secret.txt", 1).ReadAll)
-
-Set env = sh.Environment("PROCESS")
-env("MIHOMO_SECRET") = secret
-
+Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = "<项目目录>"
-sh.Run """" & exe & """" & _
-       " -listen 127.0.0.1:18081" & _
-       " -device <新机器名>" & _
-       " -sub-file """ & prof & """" & _
-       " -mysql-dsn clash:" & mysqlPass & "@tcp(127.0.0.1:13360)/clash_traffic?parseTime=true&charset=utf8mb4&timeout=5s", 0, False
+sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\docs\clash-proc-monitor\clash-monitor.env""", 0, False
 ```
+
+> 这个最简版**不检查 `.env`**：文件丢了程序会静默退回 JSONL。要更稳就照 `docs/env-config.md`
+> 里 A 机的 `launch-18081.ps1`：先判断文件存在、再检查 `CPM_MYSQL_DSN` 那行、等 120s 隧道，
+> 最后前台 `& $exe -env-file ...`（配计划任务时用这种，失败能被任务的重启策略兜住）。
 
 > 两个启动项会同时拉起，隧道一般先就绪；如果程序先跑起来而 `13360` 还没通，exe 会 Ping 失败退出。
 > 用计划任务那套的话，启动脚本里要像 A 机的 `launch-18081.ps1` 一样先等端口（最多 120s）。
@@ -175,16 +176,20 @@ sh.Run """" & exe & """" & _
 
 ## 7. 参数速查
 
-| 参数 | 本机取值 | 说明 |
-|---|---|---|
-| `-listen` | `127.0.0.1:18081` | 面板地址；8080/18080 在本机被别的程序占过（18888 是已下线的旧面板，别用） |
-| `-mihomo` | `http://127.0.0.1:9097` | external controller 地址 |
-| `-secret` | 或环境变量 `MIHOMO_SECRET` | 环境变量优先，脚本里用环境变量 |
-| `-interval` | 默认 `100ms` | **不要调大**：短连接在两次轮询之间断掉就永久丢失，3s 只能抓到 3%~10% |
-| `-flush` | DSN 模式下自动 `15s` | 落盘间隔 |
-| `-device` | 本机主机名 | 面板的「设备」维度，**必须唯一** |
-| `-sub-file` | `%APPDATA%\...\profiles.yaml` | 解析当前启用的订阅名，填到 `sub` 列 |
-| `-mysql-dsn` | `127.0.0.1:13360`（隧道） | 为空则退回本地 JSONL（`data\YYYY-MM-DD.jsonl`） |
+下面这些值现在都写在 `clash-monitor.env` 里（变量名 = `CPM_` + 参数名大写、`-` → `_`），
+启动脚本只传 `-env-file`。临时调试时命令行参数仍然优先。
+
+| 参数 | `.env` 变量 | 本机取值 | 说明 |
+|---|---|---|---|
+| `-env-file` | — | `D:\me\docs\clash-proc-monitor\clash-monitor.env` | 唯一要传的命令行参数；`-env-file ""` 禁用 |
+| `-listen` | `CPM_LISTEN` | `127.0.0.1:18081` | 面板地址；8080/18080 在本机被别的程序占过（18888 是已下线的旧面板，别用） |
+| `-mihomo` | `CPM_MIHOMO` | `http://127.0.0.1:9097` | external controller 地址 |
+| `-secret` | `MIHOMO_SECRET`（兼容老名字） | 本机 secret | 写在 `.env` 里 |
+| `-interval` | `CPM_INTERVAL` | 默认 `100ms` | **不要调大**：短连接在两次轮询之间断掉就永久丢失，3s 只能抓到 3%~10% |
+| `-flush` | `CPM_FLUSH` | DSN 模式下自动 `15s` | 落盘间隔 |
+| `-device` | `CPM_DEVICE` | 本机主机名 | 面板的「设备」维度，**必须唯一** |
+| `-sub-file` | `CPM_SUB_FILE` | `C:\Users\<用户>\AppData\Roaming\...\profiles.yaml` | 解析当前启用的订阅名，填到 `sub` 列；写绝对路径 |
+| `-mysql-dsn` | `CPM_MYSQL_DSN` | `127.0.0.1:13360`（隧道） | 为空则退回本地 JSONL（`data\YYYY-MM-DD.jsonl`） |
 
 ---
 
@@ -194,7 +199,7 @@ sh.Run """" & exe & """" & _
 |---|---|
 | 面板里 `proc` 全是 `unknown` | mihomo 没开 `find-process-mode: always`，或改完没重启 Clash Verge |
 | 启动就退出，日志 `mysql: ...` | 密码文件里有换行/空格没 trim；或**隧道没起来**（先 `Test-NetConnection 127.0.0.1 -Port 13360`，看 `autostart\mysql-tunnel.log`）；或账号无权限 |
-| `storage: jsonl` | `-mysql-dsn` 没传进去（vbs 里引号拼错、密码为空） |
+| `storage: jsonl` | `.env` 没被读到：`-env-file` 路径写错、文件不存在、或里面没有 `CPM_MYSQL_DSN`（程序不会报错，直接退回本地模式） |
 | 面板能开但没数据 | `/api/health` 看 `sub` 是否为空；再看 mihomo 的 `/connections` 是否真在跑流量 |
 | 两台机器在面板里合成一个 | 两台用了同一个 `-device`，改掉其中一台后重启 |
 | 改了 `web/index.html` 没变化 | 页面是 `//go:embed` 进 exe 的，必须重新 `go build` 并重启；Windows 上 exe 被占用会编译失败，先 `Stop-Process -Name clash-proc-monitor` |

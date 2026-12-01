@@ -138,7 +138,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - 本机 3306 和 13306 都被别的进程占着，所以隧道端口用 **13360**
   - 隧道状态：`Get-NetTCPConnection -LocalPort 13360 -State Listen`；日志 `autostart\mysql-tunnel.log`
 - mihomo secret 用 `D:\me\docs\clash-proc-monitor\mihomo_secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
-- 配置：2026-11-30 起支持 `.env`，约定路径 `D:\me\docs\clash-proc-monitor\clash-monitor.env`，启动脚本只传 `-env-file`。**A 机还没迁**（现在仍是脚本里显式传参，flag 优先，所以迁不迁都不影响运行）；迁移步骤和 `launch-18081.ps1` 全文见 `docs/env-config.md`
+- 配置：2026-12-01 起启动脚本只传 `-env-file "D:\me\docs\clash-proc-monitor\clash-monitor.env"`（仓库外，含明文密码），`launch-18081.ps1` 只负责等 13360 隧道 + 检查 `CPM_MYSQL_DSN` 存在，然后把 exe 前台拉起。**改了 `.env` 要重启任务才生效**；`.env` 丢了脚本会直接 `throw`（否则程序静默退回 JSONL）。生成命令和脚本全文见 `docs/env-config.md`
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 
