@@ -22,12 +22,12 @@
 拷过去放在这两个位置即可（和现役机器保持一致，第 4 步生成 `.env` 时按这两个路径读）：
 
 ```
-D:\me\docs\clash-proc-monitor\mysql_app_secret.txt
-D:\me\docs\clash-proc-monitor\mihomo_secret.txt
+D:\me\git\clash-proc-monitor\mysql_app_secret.txt
+D:\me\git\clash-proc-monitor\mihomo_secret.txt
 ```
 
 > 位置不一致也行，改第 4 步里的路径就行。**不要把这两个密码文件提交到 git。**
-> 生成出来的 `.env` 同样含明文密码，放在仓库外、别进 git。
+> 生成出来的 `.env` 同样含明文密码，放仓库根即可（`.gitignore` 已忽略），别提交、别传到网盘。
 
 ---
 
@@ -76,13 +76,13 @@ Select-String -Path "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev\clas
 ```powershell
 # 127.0.0.1:13360 -> cjq.tencent:3306，断了自动重连
 # 默认用 PowerShell 7；只有 5.1 的机器把 pwsh 换成 powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1"
+pwsh -NoProfile -ExecutionPolicy Bypass -File "D:\me\git\clash-proc-monitor\autostart\mysql-tunnel.ps1"
 ```
 
-再写这台的 `.env`（从仓库模板起步，路径和两台现役机器一致：仓库外、同目录、各自的值）：
+再写这台的 `.env`（从仓库模板起步，文件名和现役机器一致、各自的值）：
 
 ```powershell
-$docs = 'D:\me\docs\clash-proc-monitor'
+$docs = 'D:\me\git\clash-proc-monitor'
 Copy-Item '<项目目录>\.env.example' "$docs\.env"
 notepad "$docs\.env"
 ```
@@ -100,13 +100,13 @@ notepad "$docs\.env"
 
 ```powershell
 cd <项目目录>
-.\clash-proc-monitor.exe -env-file D:\me\docs\clash-proc-monitor\.env
+.\clash-proc-monitor.exe -env-file D:\me\git\clash-proc-monitor\.env
 ```
 
 启动日志里应该看到：
 
 ```
-env: loaded N vars from D:\me\docs\clash-proc-monitor\.env
+env: loaded N vars from D:\me\git\clash-proc-monitor\.env
 storage: mysql
 clash-proc-monitor listening on http://127.0.0.1:18081/ (...) poll=100ms, flush=15s
 ```
@@ -150,7 +150,7 @@ Set sh  = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 ps = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe")
 If Not fso.FileExists(ps) Then ps = "powershell.exe"
-cmd = """" & ps & """ -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""D:\me\docs\clash-proc-monitor\autostart\mysql-tunnel.ps1"""
+cmd = """" & ps & """ -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""D:\me\git\clash-proc-monitor\autostart\mysql-tunnel.ps1"""
 sh.Run cmd, 0, False
 ```
 
@@ -159,7 +159,7 @@ sh.Run cmd, 0, False
 ```vb
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = "<项目目录>"
-sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\docs\clash-proc-monitor\.env""", 0, False
+sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\git\clash-proc-monitor\.env""", 0, False
 ```
 
 > 这个最简版**不检查 `.env`**：文件丢了程序会静默退回 JSONL。要更稳就照 `docs/env-config.md`
@@ -181,7 +181,7 @@ sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\docs\clash-p
 
 | 参数 | `.env` 变量 | 本机取值 | 说明 |
 |---|---|---|---|
-| `-env-file` | — | `D:\me\docs\clash-proc-monitor\.env` | 唯一要传的命令行参数；`-env-file ""` 禁用 |
+| `-env-file` | — | `D:\me\git\clash-proc-monitor\.env` | 唯一要传的命令行参数；`-env-file ""` 禁用 |
 | `-listen` | `CPM_LISTEN` | `127.0.0.1:18081` | 面板地址；8080/18080 在本机被别的程序占过（18888 是已下线的旧面板，别用） |
 | `-mihomo` | `CPM_MIHOMO` | `http://127.0.0.1:9097` | external controller 地址 |
 | `-secret` | `MIHOMO_SECRET`（兼容老名字） | 本机 secret | 写在 `.env` 里 |
@@ -212,6 +212,6 @@ sh.Run """<项目目录>\clash-proc-monitor.exe"" -env-file ""D:\me\docs\clash-p
 
 ## 9. 安全提醒
 
-- `mysql_app_secret.txt` / `mihomo_secret.txt` 都是**明文密码**，放在本机任意可读位置，别放网盘、别提交 git（`.gitignore` 已忽略 `data/`、`*.log`，但没忽略 docs 下的这两个文件，注意别放进仓库目录）
+- `mysql_app_secret.txt` / `mihomo_secret.txt` / `.env` 都是**明文密码**，别放网盘、别提交 git。A 机把它们放在仓库根，`.gitignore` 已按这三个名字忽略；新机器用同样的文件名就不会被 `git add` 进去，**别用 `git add -f` 硬加**
 - 远端 MySQL 的 3306 是公网可达的，账号是 `clash@'%'`；有条件的话在云安全组限制来源 IP，或走 SSH 隧道
 - 面板无鉴权，只监听 `127.0.0.1`；确需远程查看时再考虑 `-listen 0.0.0.0:18081` + 防火墙/内网访问控制

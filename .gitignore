@@ -9,3 +9,9 @@
 
 # local config (see .env.example)
 /.env
+/mihomo_secret.txt
+/mysql_app_secret.txt
+
+# autostart runtime artifacts
+/autostart/backup-*/
+/autostart/*.bak-*
