@@ -116,7 +116,7 @@ $page.Contains('chart-legend'); $page.Contains('max-width: 1560px'); $page.Conta
 
 - 只 `git pull` 不重编 = 页面还是旧的（embed）。
 - 控制台版 exe 才会「关掉启动器窗口 = 杀掉服务」（`lastResult=3221225786` / `0xC000013A`）；部署版必须按第 2 节加 `-H=windowsgui`，这是唯一可靠的办法（`-WindowStyle Hidden` 对 Store 版 pwsh 不可靠）。
-- GUI 子系统的 exe 从 cmd / PowerShell 启动时**不会被等待**，任务会立刻变 `Ready`，「失败自动重启 3 次」就失效了。A 机 `launch-18081.ps1` 已改用 `Start-Process -Wait`；B 机的 `start-monitor.cmd` 若直接跑 `clash-proc-monitor.exe -env-file ...`，要在前面加 `start /wait "" ` 才能保持任务存活。
+- GUI 子系统只管 **exe**：exe 不弹窗、关掉启动器窗口也不会杀掉服务；但 B 机任务动作里的 `cmd.exe` 本身是控制台程序，那个 cmd 窗口仍会显示（要连它也藏掉就得改任务动作，但会丢掉 `start-monitor.cmd` 的日志重定向和守卫，自己权衡）。另外 **PowerShell** 调用 GUI exe 默认不等待，A 机 `launch-18081.ps1` 已改用 `Start-Process -Wait`；**cmd 不同**，`cmd /c` 直接跑 exe（不带 `start`）会一直等它退出，所以 B 机脚本里的 `clash-proc-monitor.exe -env-file ...` 不用改，「失败自动重启 3 次」仍然有效。
 - `Get-ScheduledTask ... .Actions[0].Argument` 永远是空字符串，真属性是 `.Arguments`（复数），别拿它误判任务参数丢了。
 - `quota-row` 自带 `display:flex`，必须配 `.quota-row[hidden] { display:none }`，否则空行占位、曲线卡片上方多 24px 空白。
 - 曲线卡片必须 `overflow: visible`，否则 `.card { overflow-x:auto }` 会隐式把 `overflow-y` 也变成 `auto`，悬停提示框一高就冒纵向滚动条。
