@@ -112,9 +112,45 @@ $page.Contains('chart-legend'); $page.Contains('max-width: 1560px'); $page.Conta
 - 失败时退回 Clash 缓存，面板标签变成「（Verge）」，不算故障。
 - 订阅 URL 里带 token：**不许把它或底层 HTTP 错误写进日志，也不放进任何 API 返回**；请求是**直连**发出的（和 Verge 的 `with_proxy: false` 一致），不走 Clash 代理。B 机若直连订阅域名不通，就会看到「（Verge）」标签。
 
-## 5. 已知坑（今天踩过，别重踩）
+## 5. 可选：静默启动，别弹 cmd 窗口
+
+B 机的 `clash-proc-monitor` 任务动作是 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，登录时会弹出一个 cmd 控制台。**关掉这个窗口 = 杀掉监控进程，面板立刻停**：A 机 2026-12-01 实测关掉承载服务的控制台后 `/api/health` 不通，任务 `lastResult=3221225786`（`0xC000013A` STATUS_CONTROL_C_EXIT）。能关掉的窗口本身就是没静默；把窗口最小化不算。
+
+A 机试过给 pwsh 加 `-WindowStyle Hidden`，但 Store 版 `WindowsApps\pwsh.exe`（App Execution Alias）仍会留下可见控制台，**别照搬**。B 机走 `cmd /c`，没有这个参数，改用 VBS 包装——窗口由 WScript 以样式 0 创建，根本不显示，也就关不掉。
+
+1. 仓库 `autostart\start-monitor-hidden.vbs`（已提交，`git pull` 后就有）：
+
+   ```vbs
+   Set sh = CreateObject("WScript.Shell")
+   cmd = "cmd /c ""D:\me\docs\clash-proc-monitor\start-monitor.cmd"""
+   code = sh.Run(cmd, 0, True)
+   WScript.Quit code
+   ```
+
+   `bWaitOnReturn=True` 很关键：wscript 会一直等到监控退出，任务的「失败自动重启 3 次」才有效；写成 `False` 任务会立刻结束，重启机制失效。
+
+2. 改任务动作（B 机管理员 PowerShell；`Register-ScheduledTask -Force` 需要提权）：
+
+   ```powershell
+   $name = 'clash-proc-monitor'
+   $t = Get-ScheduledTask -TaskName $name
+   $a = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\wscript.exe" `
+     -Argument '//B //Nologo "D:\Me\Git\clash-proc-monitor\autostart\start-monitor-hidden.vbs"'
+   Register-ScheduledTask -TaskName $name -Action $a -Trigger $t.Triggers -Principal $t.Principal -Settings $t.Settings -Description $t.Description -Force
+   Stop-ScheduledTask -TaskName $name
+   Get-Process clash-proc-monitor -ErrorAction SilentlyContinue | Stop-Process -Force
+   Start-ScheduledTask -TaskName $name
+   ```
+
+   查参数用 `.Actions[0].Arguments`（复数），`.Argument` 永远是空字符串，别用它判断有没有改成功。
+
+3. 验证：重启任务后桌面不应再出现 cmd 窗口；`curl.exe http://127.0.0.1:18081/api/health` 正常；任务管理器里应看到 `wscript.exe` + `clash-proc-monitor.exe`，不再有可见的 `cmd.exe` 控制台。`data\monitor.log` 照常写（`>>` 在 `start-monitor.cmd` 里，不受影响）。
+
+## 6. 已知坑（今天踩过，别重踩）
 
 - 只 `git pull` 不重编 = 页面还是旧的（embed）。
+- 关掉承载监控的控制台窗口 = 杀掉服务，页面立刻停（`lastResult=3221225786` / `0xC000013A`）。静默的判据是「根本没有窗口可关」，不是「把窗口藏起来」；B 机按上一节用 VBS 包装。
+- `Get-ScheduledTask ... .Actions[0].Argument` 永远是空字符串，真属性是 `.Arguments`（复数），别拿它误判任务参数丢了。
 - `quota-row` 自带 `display:flex`，必须配 `.quota-row[hidden] { display:none }`，否则空行占位、曲线卡片上方多 24px 空白。
 - 曲线卡片必须 `overflow: visible`，否则 `.card { overflow-x:auto }` 会隐式把 `overflow-y` 也变成 `auto`，悬停提示框一高就冒纵向滚动条。
 - 改 `.env` 后要重启任务才生效；B 机 MySQL 一挂 exe 会 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来（登录触发的 `ssh-tunnels` 任务会自动重试）。
