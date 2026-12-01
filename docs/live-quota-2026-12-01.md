@@ -2,6 +2,8 @@
 
 记录 2026-12-01 做「总额度 / 剩余额度」时留下的运维提醒，给另一台机器接手时照着做。
 
+> 2026-12-01 全天另一台机器（CJQ-HOME）需要做的完整清单见 `docs/b-machine-todo-2026-12-01.md`，本文只讲额度这一块。
+
 ## 背景
 
 - Clash Verge 的 `profiles.yaml` 里 `items[].extra` 带 `upload` / `download` / `total` / `expire`，但它只在 **Verge 更新订阅时**写入，数据会过期。
