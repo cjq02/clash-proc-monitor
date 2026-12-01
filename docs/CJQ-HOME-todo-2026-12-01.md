@@ -122,11 +122,11 @@ $page.Contains('chart-legend'); $page.Contains('max-width: 1560px'); $page.Conta
 - 曲线卡片必须 `overflow: visible`，否则 `.card { overflow-x:auto }` 会隐式把 `overflow-y` 也变成 `auto`，悬停提示框一高就冒纵向滚动条。
 - 改 `.env` 后要重启任务才生效；B 机 MySQL 一挂 exe 会 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来（登录触发的 `ssh-tunnels` 任务会自动重试）。
 
-## 6. 执行记录（2026-12-02 00:30，B 机）
+## 6. 执行记录（2026-12-02 00:36，B 机）
 
 全部完成，无遗留项：
 
-- 配置：`D:\me\docs\clash-proc-monitor\clash-monitor.env` → `.env`，`start-monitor.cmd` 的 `ENV_FILE` 同步改；`CPM_SUB_FILE` 之前已在文件里（指向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`），无需再补。
+- 配置：`D:\me\docs\clash-proc-monitor\clash-monitor.env` → 改名 `.env` 并**搬到仓库根** `D:\Me\Git\clash-proc-monitor\.env`（和 A 机一致，被 `.gitignore` 的 `/.env` 挡住）；`start-monitor.cmd` 的 `ENV_FILE` 同步改成仓库根路径（脚本本身仍在 `D:\me\docs\clash-proc-monitor\`）。`CPM_SUB_FILE` 之前已在文件里（指向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`），无需再补。
 - 代码：`git pull` 已是 `7e7c300`；`go build -trimpath -ldflags "-H=windowsgui"` 重编译（旧 exe 还是 11-30 的）。
 - 首次 `Start-ScheduledTask` 在 00:08 失败（当时 3306 隧道没起，`lastResult=1`），隧道起来后 00:30 重启成功。日志：`env: loaded 9 vars from ...\.env` → `storage: mysql` → `sub quota: refreshed 2/2`。
 - 验收：`/api/health` → `device=CJQ-HOME`、`storage=mysql`、`ok=true`；`/api/series` 有 `segs`（24h 窗口最高桶 9 段，首段 `LeagueClientUxRender.exe`）；`/api/quota` → `sub_name=trojanflare`、`sub_total=107577494524`、`sub_used=882614789`、`sub_live=true`；页面三个标记（`chart-legend` / `max-width: 1560px` / `quota-row[hidden]`）均为 True。

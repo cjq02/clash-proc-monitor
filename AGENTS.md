@@ -152,16 +152,16 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 
-- **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo-2026-12-01.md`；2026-12-02 00:30 已全部完成（配置改名、重编译、重启任务、四项验收通过）。**
+- **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo-2026-12-01.md`；2026-12-02 00:36 已全部完成（配置改名并搬到仓库根、重编译、重启任务、四项验收通过）。**
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动脚本里 `>>` 重定向，无轮转）
 - 自启：计划任务 `clash-proc-monitor`，**登录时**触发，跑 `cmd /c "D:\me\docs\clash-proc-monitor\start-monitor.cmd"`，失败自动重启 3 次
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
   - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
-- 启动参数：**只剩 `-env-file "D:\me\docs\clash-proc-monitor\.env"`**（2026-11-30 改，`start-monitor.cmd` 里就这一条；配置全在环境文件，见 `docs/env-config.md`）
+- 启动参数：**只剩 `-env-file "D:\Me\Git\clash-proc-monitor\.env"`**（2026-11-30 改，`start-monitor.cmd` 里就这一条；配置全在环境文件，见 `docs/env-config.md`）
   - 2026-12-02：文件名和 `start-monitor.cmd` 的 `ENV_FILE` 已统一成 `.env`（两台机器一致），别再找 `clash-monitor.env`
-  - B 机配置仍在 `D:\me\docs\clash-proc-monitor\`（没像 A 机那样搬进仓库根），`.env` 里已有 `CPM_SUB_FILE` 指向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`
+  - **`.env` 在仓库根**（`D:\Me\Git\clash-proc-monitor\.env`，被 `.gitignore` 的 `/.env` 挡住）；`start-monitor.cmd` 仍在 `D:\me\docs\clash-proc-monitor\`，只负责传 `-env-file`。`CPM_SUB_FILE` 指向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles.yaml`
   - 原写法是在 cmd 里读 `mysql_app_secret.txt` / `traffic-monitor\secret.txt` 再拼 `-listen`/`-device`/`-mysql-dsn`；现在这些值在 `.env`：`CPM_DEVICE=CJQ-HOME`、`MIHOMO_SECRET=set-your-secret`、`CPM_MYSQL_DSN=...tcp(127.0.0.1:3306)...`（**3306 是 ssh-tunnels 的本地转发端口**，不是公网）
   - `.env` 丢了的话程序会**静默退回 JSONL**（`storage: jsonl`），所以 cmd 里有个 `if not exist` 守卫，宁可让任务失败重试
   - MySQL 一挂 exe 会直接 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来
