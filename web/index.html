@@ -646,7 +646,7 @@ function renderQuota() {
     label = `<b>${escapeHtml(q.sub_name || '订阅')}</b> 总额度 <b>${fmt(total)}</b>`
       + ` · 剩余 <b>${fmt(remain)}</b> · 已用 ${fmt(used)} (${pct.toFixed(1)}%)`
       + (used >= total ? ' · <b>已超额</b>' : '')
-      + (q.sub_updated ? ` · Clash 更新于 ${fmtTime(q.sub_updated * 1000)}` : '');
+      + (q.sub_updated ? ` · 额度更新于 ${fmtTime(q.sub_updated * 1000)}${q.sub_live ? '（实时）' : '（Verge）'}` : '');
     if (localUsed) extra += `本机本月 ${fmt(localUsed)}（仅代理·倍率折算）`;
     if (q.sub_expire) extra += (extra ? ' · ' : '') + `到期 ${fmtTime(q.sub_expire * 1000)}`;
   } else {
@@ -670,7 +670,7 @@ function renderQuota() {
     + `<span class="quota-bar"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i></span>`
     + (extra ? `<span>${extra}</span>` : '');
   el.title = fromClash
-    ? '总额度 / 已用来自 Clash Verge 的订阅信息（subscription-userinfo，只在订阅更新时刷新）；剩余 = 总额度 − 已用。本机本月是本工具按代理流量、节点倍率折算的统计。'
+    ? '总额度 / 已用来自订阅链接返回的 subscription-userinfo（默认每 5 分钟直读一次，见 -sub-poll）；剩余 = 总额度 − 已用。拿不到订阅链接时退回 Clash Verge 更新订阅时写入 profiles.yaml 的值。本机本月是本工具按代理流量、节点倍率折算的统计。'
     : '口径：仅代理流量，按节点倍率折算；周期由服务端 -reset-tz 决定';
 }
 

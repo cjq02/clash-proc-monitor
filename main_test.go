@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -368,5 +370,66 @@ items:
 	}
 	if i := s.info(""); i.total != 107577494524 {
 		t.Errorf("info(\"\").total = %d", i.total)
+	}
+}
+
+func TestFetchSubUserinfo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("subscription-userinfo",
+			"upload=12; download=34; used=46; total=107577494524; expire=1898726400")
+		w.Write([]byte("proxies: []\n"))
+	}))
+	defer srv.Close()
+	got, err := fetchSubUserinfo(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.total != 107577494524 || got.used() != 46 || got.expire != 1898726400 || !got.live || got.updated == 0 {
+		t.Errorf("parsed = %+v", got)
+	}
+
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("no header here"))
+	}))
+	defer bad.Close()
+	if _, err := fetchSubUserinfo(bad.URL); err == nil {
+		t.Error("missing subscription-userinfo should be an error")
+	}
+}
+
+func TestSubResolverLiveOverride(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("subscription-userinfo", "upload=0; download=999; total=107577494524")
+		w.Write([]byte("proxies: []\n"))
+	}))
+	defer srv.Close()
+	yaml := fmt.Sprintf(`current: abc
+items:
+- uid: abc
+  type: remote
+  name: trojanflare
+  url: %s
+  extra:
+    upload: 0
+    download: 111
+    total: 107577494524
+  updated: 1000
+`, srv.URL)
+	path := filepath.Join(t.TempDir(), "profiles.yaml")
+	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := &subResolver{path: path}
+	s.pollLive()
+	for _, name := range []string{"", "trojanflare"} {
+		i := s.info(name)
+		if i.used() != 999 || !i.live {
+			t.Errorf("info(%q) = %+v, want live used=999", name, i)
+		}
+	}
+	// YAML 重读不能把实时值打回旧值
+	s.at = time.Time{}
+	if i := s.info(""); i.used() != 999 {
+		t.Errorf("after refresh used = %d, want 999", i.used())
 	}
 }

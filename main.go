@@ -960,31 +960,44 @@ func foldSegs(m map[string]*seriesSeg, keep map[string]bool) []seriesSeg {
 
 // ---- subscription name / traffic info resolver ----
 
-// subInfo is the traffic info Clash Verge stores for a remote profile, taken
-// from the subscription's subscription-userinfo header when Verge updates it.
-// total is the account quota; upload+download is the provider-side usage.
+// subInfo is a subscription's traffic info. total is the account quota and
+// upload+download is the provider-side usage. The YAML copy (Clash Verge's
+// profiles.yaml) is only refreshed when Verge updates the subscription, so a
+// background poll reads the live subscription-userinfo header too.
 type subInfo struct {
 	name     string
 	uid      string
+	url      string // subscription URL, never logged or sent to the dashboard
 	total    int64
 	upload   int64
 	download int64
 	expire   int64
 	updated  int64
+	live     bool
 }
 
 func (i subInfo) used() int64 { return i.upload + i.download }
 
 type subResolver struct {
-	path  string
-	mu    sync.Mutex
-	infos map[string]subInfo // by profile name
+	path string
+	mu   sync.Mutex
+	// infos is the YAML baseline by profile name; live holds fresher header
+	// values. Keeping them apart means refresh() can't overwrite a live read.
+	infos map[string]subInfo
+	live  map[string]subInfo
 	cur   subInfo
 	at    time.Time
 }
 
 // get returns the active Clash Verge profile name.
 func (s *subResolver) get() string { return s.current().name }
+
+func (s *subResolver) pick(i subInfo) subInfo {
+	if l, ok := s.live[i.name]; ok && l.updated > i.updated {
+		return l
+	}
+	return i
+}
 
 // current returns the info of the profile Verge is currently using.
 func (s *subResolver) current() subInfo {
@@ -994,7 +1007,7 @@ func (s *subResolver) current() subInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refresh()
-	return s.cur
+	return s.pick(s.cur)
 }
 
 // info returns the info of the named subscription; empty name means current.
@@ -1009,9 +1022,9 @@ func (s *subResolver) info(name string) subInfo {
 	defer s.mu.Unlock()
 	s.refresh()
 	if i, ok := s.infos[name]; ok {
-		return i
+		return s.pick(i)
 	}
-	return s.cur
+	return s.pick(s.cur)
 }
 
 // refresh re-reads profiles.yaml at most every 30s. A failed read keeps the
@@ -1022,11 +1035,14 @@ func (s *subResolver) refresh() {
 		return
 	}
 	s.at = time.Now()
+	if s.infos == nil {
+		s.infos = map[string]subInfo{}
+	}
+	if s.live == nil {
+		s.live = map[string]subInfo{}
+	}
 	data, err := os.ReadFile(s.path)
 	if err != nil {
-		if s.infos == nil {
-			s.infos = map[string]subInfo{}
-		}
 		return
 	}
 	curUID, byUID, byName := parseProfiles(string(data))
@@ -1040,9 +1056,102 @@ func (s *subResolver) refresh() {
 	}
 }
 
-// parseProfiles reads current / items[].name / items[].extra from Verge's
-// profiles.yaml. extra is indented deeper than the item-level keys, so the
-// item's updated timestamp is only taken outside the extra block.
+// pollLoop refreshes the provider-side usage straight from each subscription
+// URL. Clash Verge only updates profiles.yaml when it re-downloads a profile,
+// which can be hours or days old; the subscription endpoint itself returns the
+// current subscription-userinfo header on every request.
+func (s *subResolver) pollLoop(every time.Duration) {
+	if s.path == "" || every <= 0 {
+		return
+	}
+	for {
+		s.pollLive()
+		time.Sleep(every)
+	}
+}
+
+func (s *subResolver) pollLive() {
+	if s.path == "" {
+		return
+	}
+	s.mu.Lock()
+	s.refresh()
+	targets := make([]subInfo, 0, len(s.infos))
+	for _, i := range s.infos {
+		if i.url != "" {
+			targets = append(targets, i)
+		}
+	}
+	s.mu.Unlock()
+
+	ok := 0
+	for _, i := range targets {
+		fresh, err := fetchSubUserinfo(i.url)
+		if err != nil {
+			continue // 保留上一次成功的数，别让一次网络抖动把面板打回旧值
+		}
+		fresh.name, fresh.uid, fresh.url = i.name, i.uid, i.url
+		s.mu.Lock()
+		s.live[i.name] = fresh
+		s.mu.Unlock()
+		ok++
+	}
+	// 只记个数，绝不把带 token 的订阅 URL 或底层 HTTP 错误写进日志
+	if len(targets) > 0 {
+		log.Printf("sub quota: refreshed %d/%d subscription(s)", ok, len(targets))
+	}
+}
+
+// fetchSubUserinfo does a plain GET and reads the subscription-userinfo header
+// (the same thing Clash Verge uses). The body is closed immediately: only the
+// header matters, and profile bodies can be hundreds of KB.
+func fetchSubUserinfo(rawURL string) (subInfo, error) {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return subInfo{}, err
+	}
+	req.Header.Set("User-Agent", "clash-verge/v1.8.0")
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return subInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return subInfo{}, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	// Header.Get is case-insensitive, so Subscription-Userinfo works too.
+	h := resp.Header.Get("subscription-userinfo")
+	if h == "" {
+		return subInfo{}, fmt.Errorf("no subscription-userinfo header")
+	}
+	out := subInfo{live: true, updated: time.Now().Unix()}
+	for _, part := range strings.Split(h, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		v, _ := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
+		switch strings.ToLower(strings.TrimSpace(kv[0])) {
+		case "upload":
+			out.upload = v
+		case "download":
+			out.download = v
+		case "total":
+			out.total = v
+		case "expire":
+			out.expire = v
+		}
+	}
+	if out.total <= 0 {
+		return subInfo{}, fmt.Errorf("bad subscription-userinfo header")
+	}
+	return out, nil
+}
+
+// parseProfiles reads current / items[].name / items[].url / items[].extra
+// from Verge's profiles.yaml. extra is indented deeper than the item-level
+// keys, so the item's updated timestamp is only taken outside the extra block.
 func parseProfiles(data string) (string, map[string]subInfo, map[string]subInfo) {
 	num := func(s string) int64 {
 		v, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
@@ -1089,6 +1198,8 @@ func parseProfiles(data string) (string, map[string]subInfo, map[string]subInfo)
 			if n := strings.TrimSpace(strings.TrimPrefix(t, "name:")); n != "" && n != "null" {
 				item.name = n
 			}
+		case strings.HasPrefix(t, "url:") && !inExtra:
+			item.url = strings.TrimSpace(strings.TrimPrefix(t, "url:"))
 		case t == "extra:" || strings.HasPrefix(t, "extra:"):
 			inExtra = true
 		case strings.HasPrefix(t, "updated:") && !inExtra:
@@ -1228,6 +1339,7 @@ func main() {
 	dir := flag.String("data", "data", "JSONL data directory (used when -mysql-dsn is empty)")
 	device := flag.String("device", "", "device name reported to the dashboard (default: hostname)")
 	subFile := flag.String("sub-file", "", "path to Clash Verge profiles.yaml to detect the active subscription")
+	subPoll := flag.Duration("sub-poll", 5*time.Minute, "how often to read live quota from the subscription URL (0 disables; falls back to profiles.yaml)")
 	dsn := flag.String("mysql-dsn", "", "MySQL DSN, e.g. user:pass@tcp(host:3306)/clash_traffic?parseTime=true")
 	quotaFlag := flag.String("quota", "", "monthly quota for the panel progress bar, e.g. 500GB / 1.5TB (binary units)")
 	resetTZ := flag.String("reset-tz", "local", "quota reset boundary timezone: local, UTC, or an IANA name like Asia/Shanghai")
@@ -1255,6 +1367,7 @@ func main() {
 		devName = "unknown"
 	}
 	subs := &subResolver{path: *subFile}
+	go subs.pollLoop(*subPoll)
 
 	quota, err := parseQuota(*quotaFlag)
 	if err != nil {
@@ -1446,7 +1559,7 @@ func main() {
 			"reset_tz": resetLoc.String(), "sub": qsub, "weighted": true,
 			"sub_name": si.name, "sub_total": si.total, "sub_used": si.used(),
 			"sub_up": si.upload, "sub_down": si.download,
-			"sub_updated": si.updated, "sub_expire": si.expire,
+			"sub_updated": si.updated, "sub_expire": si.expire, "sub_live": si.live,
 		})
 	})
 
