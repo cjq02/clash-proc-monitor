@@ -82,9 +82,10 @@ $env:MIHOMO_SECRET = "你的secret"
 | `-retain` | `48h` | 内存保留时长（JSONL 模式下查询范围上限） |
 | `-data` | `data` | JSONL 数据目录（不配 MySQL 时使用） |
 | `-device` | 主机名 | 上报的设备名，用于多设备区分 |
-| `-sub-file` | 空 | Clash Verge 的 `profiles.yaml` 路径，用来自动识别当前订阅 |
+| `-sub-file` | 空 | Clash Verge 的 `profiles.yaml` 路径，用来识别当前订阅、读取订阅链接和总额度 |
+| `-sub-poll` | `5m` | 直接请求订阅链接读取实时 `subscription-userinfo` 的间隔；`0` 关闭（退回 Clash Verge 更新订阅时写入的值） |
 | `-mysql-dsn` | 空 | MySQL DSN，填了就改用 MySQL 存储（见下） |
-| `-quota` | 空 | 月度额度（`500GB` / `1.5TB`，二进制单位），面板显示额度进度和预计耗尽日；不填则不显示 |
+| `-quota` | 空 | 月度额度（`500GB` / `1.5TB`，二进制单位），仅在没有订阅信息时作为面板额度行的回退 |
 | `-reset-tz` | `local` | 额度重置边界的时区：`local` / `UTC` / IANA 名称（如 `Asia/Shanghai`）。机场按 UTC 结算时填 `UTC` |
 
 **配置优先级：命令行参数 > 环境变量 / `.env` > 内置默认值。**每个参数都有同名环境变量，规则是 `CPM_` + 参数名大写、`-` 换成 `_`（`-mysql-dsn` → `CPM_MYSQL_DSN`，`-sub-file` → `CPM_SUB_FILE`）；`-secret` 额外兼容老名字 `MIHOMO_SECRET`。
@@ -96,7 +97,7 @@ $env:MIHOMO_SECRET = "你的secret"
 | 接口 | 说明 |
 |---|---|
 | `GET /api/health` | 存活检查（含内存窗口起点 `memory_cutoff`、`quota`、`reset_tz`） |
-| `GET /api/quota?f_sub=` | 当前计费周期的已用量与周期边界（`start`/`end`/`prev_start`），只算代理流量、按倍率折算；`sub_total`/`sub_used`/`sub_updated` 来自 Clash Verge 的订阅信息（`-sub-file` 指向 profiles.yaml），用于显示总额度与剩余 |
+| `GET /api/quota?f_sub=` | 当前计费周期的已用量与周期边界（`start`/`end`/`prev_start`），只算代理流量、按倍率折算；`sub_total`/`sub_used`/`sub_updated`/`sub_live` 来自订阅链接的 `subscription-userinfo`（定时直读，失败退回 profiles.yaml），用于显示总额度与剩余 |
 | `GET /api/aggregate?start=&end=&dimension=&limit=` | 按维度聚合 |
 | `GET /api/series?start=&end=&step=&limit=&dim=` | 时间序列：按 `step` 秒分桶（空桶也返回），给面板柱状图用；每桶带 `up`/`down` 和仅代理的 `proxy_up`/`proxy_down`，`dim=proc|host|rule|chain|ip` 时再带 `segs`（该维度值的分段，最多 8 段 + 「其他」） |
 | `GET /api/drill?start=&end=&primary=&value=&secondary=&limit=` | 下钻：先按 primary=value 过滤，再按 secondary 聚合 |
