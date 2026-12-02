@@ -18,8 +18,8 @@ prepend:
   - 'DOMAIN-SUFFIX,downloads.marketplace.jetbrains.com,DIRECT' # JetBrains 插件整包（Qoder 一次 318MB）
   - 'DOMAIN-SUFFIX,speed.cloudflare.com,DIRECT'                # 测速校准，不想算进额度
   # ↓ 2026-12-02 新增的大头（A 机已配；B 机先在目标机上探速再决定加不加）
-  - 'DOMAIN,download.codebuddy.ai,DIRECT'                      # WorkBuddyAI 更新包，今天 514MB，Tencent COS
-  - 'DOMAIN,openai.gallerycdn.vsassets.io,DIRECT'              # VS Code 扩展市场 CDN，今天 367MB
+  - 'DOMAIN,download.codebuddy.ai,DIRECT'                      # WorkBuddyAI 更新包（Tencent COS），大文件直连省额度
+  - 'DOMAIN,openai.gallerycdn.vsassets.io,DIRECT'              # VS Code 扩展市场 CDN，和 vscode-cdn.net 不是一家
   # ↓ 早期零散规则：目前只在 CJQ-LAPTOP 上，CJQ-HOME 没配；按需添加
   - 'DOMAIN,www.workbuddy.ai,DIRECT'
   - 'DOMAIN-SUFFIX,w.hcaptcha.com,DIRECT'
