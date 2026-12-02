@@ -206,3 +206,17 @@ $q = Invoke-RestMethod 'http://127.0.0.1:18081/api/quota?f_device=CJQ-HOME'
 ### 7.4 以后改规则清单
 
 只改仓库里的 `docs/direct-rules.yaml` → `git pull` → 打开弹窗即可，**不用重编译、不用重启**（`/api/rules` 每次请求都重读文件）。加规则本身仍按 `docs/clash-direct-rules.md`：两个订阅的规则扩展文件都要加，改完重启 Clash Verge。
+
+### 7.5 执行记录（2026-12-02 23:58，B 机）
+
+第 7 节已全部完成：
+
+- 代码：`git pull` 到 `7e7ad82`；停任务 → 杀进程 → `go build -trimpath -ldflags "-H=windowsgui"` → 重启任务。
+- 7.2 **无需改动**：任务动作本来就是 MSI 版真实路径 `C:\Users\Jacquin\AppData\Local\Programs\PowerShell\7\pwsh.exe`（不是 `WindowsApps` 别名），`-WindowStyle Hidden` 正常生效。
+- 验收（`/api/health`）：`device=CJQ-HOME`、`storage=mysql`、`ok=true`、`sub=trojanflare`、`subs=trojanflare,xsus`。
+- `/api/rules`：`standard=12`、`local=7`、`missing=5`（`download.codebuddy.ai` / `openai.gallerycdn.vsassets.io` / `www.workbuddy.ai` / `w.hcaptcha.com` / `91.189.91.157:123`），`source` 指向仓库内 `docs/direct-rules.yaml`。
+- `/api/quota?f_device=CJQ-HOME`：`device=CJQ-HOME`、`sub_name=trojanflare`、`sub_live=true`，额度行跟随设备过滤。
+- 页面三个旧标记 +「直连规则」按钮均存在（`chart-legend` / `max-width: 1560px` / `quota-row[hidden]` / `直连规则`）。
+- 启动日志：`env: loaded 9 vars from D:\Me\Git\clash-proc-monitor\.env` → `storage: mysql` → `sub quota: refreshed 2/2`。
+- 遗留：做验收时 **Clash Verge 主程序没在运行**（只有 `clash-verge-service`），`127.0.0.1:9097` 拒绝连接，日志持续 `poll error`。启动 Clash Verge 后才会继续采流量；这与本次改动无关。
+- 5 条缺失规则**没有**直接加：按 7.3 的说明，需先在 B 机实测直连速率再决定。
