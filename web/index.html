@@ -346,8 +346,9 @@ let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天/�
 let selDevice = '';         // 设备单选，空 = 全部
 let curDevice = '';         // 本机设备名（/api/health 报的 device），菜单里标「本机」
 let curSub = '';            // 当前订阅（/api/health 报的 sub），菜单里标「当前」
+let allSubs = [];           // profiles.yaml 里的全部订阅名（含当前没流量的）
 let curQuota = null;        // /api/quota 返回的计费周期边界与额度
-let selSub = '';            // 订阅单选，空 = 全部
+let selSub = '';            // 订阅单选，启动时取当前订阅
 let devPinned = false;      // URL 里明确指定过设备（含“全部”），不再套默认值
 let subPinned = false;
 let excludeDirect = true;
@@ -552,18 +553,21 @@ async function toggleSubMenu() {
   menu.innerHTML = '<div class="dd-empty">加载中…</div>';
   await loadHealth();                                  // 标签要跟当前实况
   let items = [];
-  try { items = await loadOptions('sub'); } catch (e) { menu.innerHTML = `<div class="dd-empty">${escapeHtml(e.message)}</div>`; return; }
-  const known = items.map(i => i.label);
-  if (selSub && !known.includes(selSub)) items.unshift({ label: selSub, total: 0 });
-  if (curSub && !items.some(i => i.label === curSub)) items.unshift({ label: curSub, total: 0 }); // 刚切订阅、本区间还没流量
-  const row = (val, name, valText, badge) => `<button class="dd-item${selSub === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
-      <span class="tick">${selSub === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}${badge ? `<span class="tag">${escapeHtml(badge)}</span>` : ''}</span><span class="val">${valText}</span></button>`;
-  if (!items.length) {
+  try { items = await loadOptions('sub'); } catch (e) { /* 库查询失败也列出配置里的订阅，只是没有流量数字 */ }
+  const totals = new Map(items.map(i => [i.label, i.total]));
+  // profiles.yaml 里配置的订阅全列出（含当前没流量的），再并上库里有流量的历史名字
+  const names = new Set([...allSubs, ...totals.keys()]);
+  if (selSub) names.add(selSub);
+  if (curSub) names.add(curSub);
+  if (!names.size) {
     menu.innerHTML = '<div class="dd-empty">没有订阅数据（检查 -sub-file）</div>';
     return;
   }
+  const row = (val, name, valText, badge) => `<button class="dd-item${selSub === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
+      <span class="tick">${selSub === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}${badge ? `<span class="tag">${escapeHtml(badge)}</span>` : ''}</span><span class="val">${valText}</span></button>`;
   // 不提供空值选项：监控只记录当前生效订阅的流量，选空值没有意义
-  menu.innerHTML = items.map(it => row(it.label, it.label, fmt(it.total), it.label === curSub ? '当前' : '')).join('');
+  menu.innerHTML = [...names].filter(Boolean).map(name =>
+    row(name, name, fmt(totals.get(name) || 0), name === curSub ? '当前' : '')).join('');
   menu.querySelectorAll('[data-val]').forEach(b => b.onclick = () => {
     selSub = b.dataset.val;
     applyFilters();
@@ -1065,6 +1069,7 @@ async function loadHealth() {
     const h = await (await fetch('/api/health')).json();
     curDevice = h.device || '';
     curSub = h.sub || '';
+    allSubs = h.subs || [];
     return h;
   } catch (e) {
     return {};

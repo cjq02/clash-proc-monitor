@@ -992,6 +992,27 @@ type subResolver struct {
 // get returns the active Clash Verge profile name.
 func (s *subResolver) get() string { return s.current().name }
 
+// names returns every subscription name parsed from profiles.yaml, including
+// configured-but-inactive ones that have no rows in the database. The dashboard
+// dropdown uses this so all configured subscriptions stay selectable; only the
+// name is exposed, never the URL (which carries the token).
+func (s *subResolver) names() []string {
+	if s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	out := make([]string, 0, len(s.infos))
+	for name := range s.infos {
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (s *subResolver) pick(i subInfo) subInfo {
 	if l, ok := s.live[i.name]; ok && l.updated > i.updated {
 		return l
@@ -1522,7 +1543,7 @@ func main() {
 			storage = "mysql"
 		}
 		writeJSON(w, map[string]any{
-			"ok": true, "device": devName, "sub": subs.get(), "storage": storage,
+			"ok": true, "device": devName, "sub": subs.get(), "subs": subs.names(), "storage": storage,
 			"mihomo": mi.base, "time": time.Now().Format(time.RFC3339),
 			"memory_cutoff": agg.cutoff(),
 			"quota":         quota, "reset_tz": resetLoc.String(),

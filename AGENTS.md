@@ -45,7 +45,7 @@
 ## 面板状态（web/index.html）
 
 - 状态都在 URL 里：`picked`（维度 `proc`/`host`/`rule`/`chain`/`ip`/`day`/`week`/`month`）、`selDevice`（设备**单选**，空=全部）、`selSub`（订阅单选，**没有「全部」选项**，总是当前生效订阅）、`trail`（维度内下钻 `[{dim,value}]`）、`r`（时间范围预设，见下）、`excludeDirect`、`weighted`（倍率折算开关，默认关）。
-- **设备 / 订阅是过滤器，不是表格层级**：两个下拉，选择后直接作用于所有查询。URL 里设备写单个 `f_device=`（后端仍支持重复的 `f_device` → `filter.Vals` → `col IN (...)`，前端 2026-11-27 改单选后只发一个；老的多选链接只认第一个值）；设备清空时写 `dev=all`，否则刷新又会套上默认值。订阅下拉 2026-12-02 起**去掉「全部订阅」**：监控只记录当前生效订阅的流量（mihomo 一次只跑一个 profile），所以另一个订阅在库里没有行，下拉自然只显示当前那个；老链接 `sub=all` 当成未指定，仍回落到当前订阅。
+- **设备 / 订阅是过滤器，不是表格层级**：两个下拉，选择后直接作用于所有查询。URL 里设备写单个 `f_device=`（后端仍支持重复的 `f_device` → `filter.Vals` → `col IN (...)`，前端 2026-11-27 改单选后只发一个；老的多选链接只认第一个值）；设备清空时写 `dev=all`，否则刷新又会套上默认值。订阅下拉 2026-12-02 起**去掉「全部订阅」**，但会列出 **profiles.yaml 里配置的全部订阅**：`/api/health` 新增 `subs`（`subResolver.names()`，只给名字、绝不输出带 token 的 URL），前端把它和 `/api/aggregate?dimension=sub` 里有流量的历史名字合并。选中当前没在用的订阅时表格为空、「XX 本月 0 B」，切回当前订阅就有数据（mihomo 一次只跑一个 profile，所以另一个订阅库里本来就没行）。老链接 `sub=all` 当成未指定，仍回落到当前订阅。
 - **默认值**：首次访问且 URL 没带 `f_device` / `f_sub` 时，用 `/api/health` 的 `device` / `sub`（本机设备 + 当前订阅）填上；改过选择后以 URL 为准。订阅空值（没配 `-sub-file` 时）显示 `—`，下拉提示「没有订阅数据」。
 - **「本机」/「当前」标签**：两个下拉里，`/api/health` 报的 `device` 标「本机」、`sub` 标「当前」。`loadHealth()` 在每次打开下拉时都重新取一次（切订阅后不用刷新页面），`applyDefaults()` 只在启动时拿它填默认值；某个名字在当前时间窗口没流量也会补一行，保证标签总能看见。
 - `currentDim()`：顶层返回 `picked`；下钻后时间桶（`day`/`week`/`month`）→ `picked`、`host` → `proc`、其余 → `host`；`canDrill()` 是 `trail.length < 3`。
