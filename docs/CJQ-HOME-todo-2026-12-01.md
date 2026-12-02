@@ -1,6 +1,6 @@
-# CJQ-HOME 今天要做的事（2026-12-01 09:42 → 16:33）
+# CJQ-HOME 要做的事（2026-12-01 → 2026-12-02）
 
-A 机（CJQ-LAPTOP）今天已经全部完成并上线。下面把 **B 机 CJQ-HOME** 需要做的事整理成一份清单；不照做的话，今天推上去的新面板和额度功能在 B 机上都看不到。
+A 机（CJQ-LAPTOP）已经全部完成并上线。下面把 **B 机 CJQ-HOME** 需要做的事整理成一份清单（12-02 追加的在第 7 节）；不照做的话，推上去的新面板和额度功能在 B 机上都看不到。
 
 ## 总览
 
@@ -14,8 +14,12 @@ A 机（CJQ-LAPTOP）今天已经全部完成并上线。下面把 **B 机 CJQ-H
 | 16:21 | `5b753c3` / `5654fe1`：从 Clash Verge 读总额度与剩余 | 环境文件加 `CPM_SUB_FILE` + 重编译重启 |
 | 16:31 | `84a6a15` / `f3c8ec9`：定时直读订阅链接，额度不再等 Clash 更新 | 同上；确认 `sub_live` |
 | 16:33 | `f8e8fcf` / `b44bee0`：额度提醒与本机待办清单 | 阅读本文即可 |
+| 12-02 14:09 | `2536d1a`：额度用量跟随设备 / 订阅过滤 | `git pull` + 重编译 + 重启 |
+| 12-02 14:14 | `e081e00`：订阅下拉去掉「全部」 | 同上 |
+| 12-02 14:19 | `a07a4d1`：订阅下拉列出 profiles.yaml 配置的全部订阅 | 同上；查 `/api/health` 的 `subs` |
+| 12-02 17:59 | `23fd4d5`：面板「直连规则」弹窗 + `/api/rules` | **第一次**要重编译；之后改清单只 `git pull`。另修任务动作的真实 pwsh 路径，见第 7 节 |
 
-**不需要做**：MySQL 建表 / 数据迁移（今天只改面板和 API，表结构没动）、Clash Verge 分流规则（今天没变）、SSH 隧道配置（仍沿用 `ssh-tunnels` 的 3306 / 13306 本地转发）。
+**不需要做**：MySQL 建表 / 数据迁移（面板和 API 改动没动表结构）、SSH 隧道配置（仍沿用 `ssh-tunnels` 的 3306 / 13306 本地转发）。Clash Verge 分流规则本身没变，但新增了仓库标准清单 `docs/direct-rules.yaml`，见第 7 节。
 
 ## 1. 配置文件改名 + 补 `CPM_SUB_FILE`（16:21 新增）
 
@@ -136,3 +140,69 @@ $page.Contains('chart-legend'); $page.Contains('max-width: 1560px'); $page.Conta
   顺带把 `launch-18081.ps1` 的隧道端口改成从 `.env` 的 DSN 解析（B=3306 / A=13360），两台机器共用一份脚本。
   日志改为 stderr → `data\monitor.log`（每次启动轮转上一轮到 `monitor.log.1`）、stdout → `monitor.log.out`。
   第 5 节「cmd 窗口仍会显示」那条对 B 机已失效。
+
+## 7. 2026-12-02 追加：额度/订阅改动 + 直连规则弹窗 + 真实 pwsh 路径
+
+A 机已全部上线（`23fd4d5`）。今天这批改动都在 exe 里（页面是 `//go:embed`），B 机**第一次必须重编译**；以后改规则清单只 `git pull` 就行。
+
+### 7.1 拉代码 + 重编译 + 重启
+
+```powershell
+Stop-ScheduledTask -TaskName 'clash-proc-monitor'
+Get-Process clash-proc-monitor -ErrorAction SilentlyContinue | Stop-Process -Force
+cd D:\Me\Git\clash-proc-monitor
+git pull origin main
+$env:Path = "$env:LOCALAPPDATA\Programs\go\bin;$env:Path"
+$env:GOPROXY = "https://goproxy.cn,direct"
+go build -trimpath -ldflags "-H=windowsgui" -o clash-proc-monitor.exe .
+Start-ScheduledTask -TaskName 'clash-proc-monitor'
+```
+
+### 7.2 把任务动作换成真实 pwsh（修空白 PowerShell 窗口）
+
+和 A 机同一个问题：B 机任务动作如果是 `C:\Users\...\WindowsApps\pwsh.exe`（Store 别名），`-WindowStyle Hidden` **不生效**，登录/重启任务会弹一个空白 PowerShell 窗口。真实二进制认这个参数。**管理员 PowerShell** 里跑：
+
+```powershell
+$name = 'clash-proc-monitor'
+$t = Get-ScheduledTask -TaskName $name
+"当前动作: $($t.Actions[0].Execute)"
+
+# 先停任务，边跑边 Register-ScheduledTask -Force 可能卡住
+Stop-ScheduledTask -TaskName $name
+Get-Process clash-proc-monitor -ErrorAction SilentlyContinue | Stop-Process -Force
+
+# 只有 Store 别名才换；MSI 版（Program Files\PowerShell\7\pwsh.exe）本来就认 -WindowStyle Hidden
+if ($t.Actions[0].Execute -like '*\WindowsApps\pwsh.exe') {
+  $real = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe'
+  if (-not (Test-Path -LiteralPath $real)) { throw "找不到真实 pwsh: $real" }
+  # 保留原有 Arguments（含 -LogFile "data\monitor.log"）和 WorkingDirectory
+  $a = New-ScheduledTaskAction -Execute $real -Argument $t.Actions[0].Arguments -WorkingDirectory $t.Actions[0].WorkingDirectory
+  Register-ScheduledTask -TaskName $name -Action $a -Trigger $t.Triggers -Principal $t.Principal -Settings $t.Settings -Description $t.Description -Force
+}
+(Get-ScheduledTask -TaskName $name).Actions[0].Execute
+Start-ScheduledTask -TaskName $name
+```
+
+期望 `Execute` 是 `...\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe`。注意 `.Actions[0].Arguments` 才是真属性，`.Argument` 永远是空的（别拿它误判参数丢了）。
+
+### 7.3 验收
+
+```powershell
+$h = Invoke-RestMethod 'http://127.0.0.1:18081/api/health'
+"device=$($h.device) storage=$($h.storage) sub=$($h.sub) subs=$($h.subs -join ',')"
+
+$r = Invoke-RestMethod 'http://127.0.0.1:18081/api/rules'
+"device=$($r.device) standard=$($r.standard.Count) local=$($r.local.Count) missing=$($r.missing.Count) source=$($r.source)"
+$r.missing    # 期望 3 条：www.workbuddy.ai / w.hcaptcha.com / 91.189.91.157:123
+
+$q = Invoke-RestMethod 'http://127.0.0.1:18081/api/quota?f_device=CJQ-HOME'
+"home_used=$($q.used) device=$($q.device)"
+```
+
+- 订阅下拉应列出 2 个：`trojanflare`（当前）+ `xsus`；没有「全部订阅」。
+- 额度行显示 `CJQ-HOME 本月 …`；选「全部设备」时是两台合计。
+- 弹窗里 B 机应有 3 条 ⚠（A 机独有的早期零散规则），A 机是 0 条。**别照抄**：按 `docs/clash-direct-rules.md` 第 2 步在 B 机实测直连速度后再决定加不加（JetBrains CDN 在 B 机直连 ~17 MB/s，和 A 机完全不同）。
+
+### 7.4 以后改规则清单
+
+只改仓库里的 `docs/direct-rules.yaml` → `git pull` → 打开弹窗即可，**不用重编译、不用重启**（`/api/rules` 每次请求都重读文件）。加规则本身仍按 `docs/clash-direct-rules.md`：两个订阅的规则扩展文件都要加，改完重启 Clash Verge。
