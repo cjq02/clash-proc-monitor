@@ -126,7 +126,7 @@ A 机现有内容（**参考，不要整段照抄到 B 机**）：
 | `www.workbuddy.ai`、`w.hcaptcha.com`、`91.189.91.157:123` | 早期零散规则 |
 | `downloads.marketplace.jetbrains.com` | JetBrains 插件整包（Qoder 一次 318 MB） |
 | `download.codebuddy.ai` | WorkBuddyAI 更新包，2026-12-02 一天 514 MB；Tencent COS，DIRECT 探测 462 ms |
-| `openai.gallerycdn.vsassets.io` | VS Code 扩展市场 CDN，同日 367 MB；DIRECT 探测 214 ms。注意和 `vscode-cdn.net` 不是一家，现有规则盖不住 |
+| `openai.gallerycdn.vsassets.io` | VS Code 扩展市场 CDN，2026-12-02 为 367 MB；DIRECT 探测 214 ms。注意和 `vscode-cdn.net` 不是一家，现有规则盖不住 |
 
 ---
 

@@ -194,7 +194,7 @@ B 机（CJQ-HOME）当前对应关系（2026-11-30 现读，**和 A 机完全不
 | trojanflare | `R5wbtyYIREJG` | `profiles/rlZcXK2ZXef7.yaml` |
 | xsus（当前） | `RcEHIoZKZnJJ` | `profiles/rNSv2XkE5S4q.yaml` |
 
-`prepend` 里现有：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` / `www.workbuddy.ai` / `w.hcaptcha.com` / `91.189.91.157:123` / `downloads.marketplace.jetbrains.com`（2026-11-30 加，Qoder 插件整包更新一次 318MB）/ `download.codebuddy.ai` / `openai.gallerycdn.vsassets.io`（2026-12-02 加，今天各 514MB / 367MB 原始流量，DIRECT 探测 462ms / 214ms）。**以文件为准，别照抄这份列表到别的机器。**
+`prepend` 里现有：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` / `www.workbuddy.ai` / `w.hcaptcha.com` / `91.189.91.157:123` / `downloads.marketplace.jetbrains.com`（2026-11-30 加，Qoder 插件整包更新一次 318MB）/ `download.codebuddy.ai` / `openai.gallerycdn.vsassets.io`（2026-12-02 加，当日各 514MB / 367MB 原始流量，DIRECT 探测 462ms / 214ms）。**以文件为准，别照抄这份列表到别的机器。**
 
 B 机 `prepend`（2026-11-30 从 A 同步了前 7 条，两份规则文件里一模一样）：`opencode.ai` / `registry.npmjs.org` / `saasexch.com` / `saasexch.co` / `vscode-cdn.net` / `speed.cloudflare.com` / `downloads.marketplace.jetbrains.com`。实测 B 机 JetBrains CDN 直连 **~17 MB/s**（318MB 十几秒），和 A 机 0.2~0.6 MB/s 完全不是一个网络，**别把 A 的「直连很慢」结论套到 B**。
 
