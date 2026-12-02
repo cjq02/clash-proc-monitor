@@ -1013,6 +1013,38 @@ func (s *subResolver) names() []string {
 	return out
 }
 
+// localRules returns every prepend rule configured on this machine, collected
+// from all rule-extension YAMLs under profiles.yaml's directory. Using a set
+// means the same rule in two subscription files is only reported once. No lock
+// is needed: s.path is set once at startup, and the files are read fresh.
+func (s *subResolver) localRules() []string {
+	if s.path == "" {
+		return nil
+	}
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "profiles", "*.yaml"))
+	if err != nil {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, e := range parseRuleDoc(string(data)) {
+			if e.Rule != "" {
+				set[e.Rule] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for rule := range set {
+		out = append(out, rule)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (s *subResolver) pick(i subInfo) subInfo {
 	if l, ok := s.live[i.name]; ok && l.updated > i.updated {
 		return l
@@ -1239,6 +1271,58 @@ func parseProfiles(data string) (string, map[string]subInfo, map[string]subInfo)
 	return curUID, byUID, byName
 }
 
+// ruleEntry is one prepend rule. Note is the trailing "# ..." text in the
+// canonical list (docs/direct-rules.yaml); local Clash files usually have none.
+type ruleEntry struct {
+	Rule string `json:"rule"`
+	Note string `json:"note"`
+}
+
+// parseRuleDoc pulls the prepend rules out of a Clash Verge rule-extension
+// YAML. It deliberately does not need a YAML dependency: only "prepend:" and
+// its "- '...'" items matter, and a trailing "#" is treated as a note so the
+// canonical file can document each rule inline.
+func parseRuleDoc(data string) []ruleEntry {
+	var out []ruleEntry
+	inPrepend := false
+	for _, line := range strings.Split(data, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if !strings.HasPrefix(t, "-") {
+			inPrepend = t == "prepend:"
+			continue
+		}
+		if !inPrepend {
+			continue
+		}
+		note := ""
+		if i := strings.Index(t, "#"); i >= 0 {
+			note = strings.TrimSpace(t[i+1:])
+			t = strings.TrimSpace(t[:i])
+		}
+		t = strings.TrimSpace(strings.TrimPrefix(t, "-"))
+		t = strings.Trim(t, "'\"")
+		if t != "" {
+			out = append(out, ruleEntry{Rule: t, Note: note})
+		}
+	}
+	return out
+}
+
+// rulesFilePath resolves the canonical list. Default is docs/direct-rules.yaml
+// next to the executable, so a git pull updates it without recompiling.
+func rulesFilePath(path string) string {
+	if path != "" {
+		return path
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "docs", "direct-rules.yaml")
+	}
+	return filepath.Join("docs", "direct-rules.yaml")
+}
+
 // ---- mihomo client ----
 
 type mihomo struct {
@@ -1364,6 +1448,7 @@ func main() {
 	dsn := flag.String("mysql-dsn", "", "MySQL DSN, e.g. user:pass@tcp(host:3306)/clash_traffic?parseTime=true")
 	quotaFlag := flag.String("quota", "", "monthly quota for the panel progress bar, e.g. 500GB / 1.5TB (binary units)")
 	resetTZ := flag.String("reset-tz", "local", "quota reset boundary timezone: local, UTC, or an IANA name like Asia/Shanghai")
+	rulesFile := flag.String("rules-file", "", "canonical direct-rule list (default: docs/direct-rules.yaml next to the exe; also CPM_RULES_FILE)")
 	flag.Parse()
 
 	// .env is loaded after parsing so -env-file can point somewhere else, then any
@@ -1590,6 +1675,45 @@ func main() {
 			"sub_name": si.name, "sub_total": si.total, "sub_used": si.used(),
 			"sub_up": si.upload, "sub_down": si.download,
 			"sub_updated": si.updated, "sub_expire": si.expire, "sub_live": si.live,
+		})
+	})
+
+	// /api/rules compares the shared canonical direct-rule list against the
+	// prepend rules actually configured on this machine. The canonical file is
+	// read per request, so a git pull takes effect without a rebuild/restart.
+	mux.HandleFunc("/api/rules", func(w http.ResponseWriter, r *http.Request) {
+		path := rulesFilePath(*rulesFile)
+		standard := []ruleEntry{}
+		local := subs.localRules()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			writeJSON(w, map[string]any{
+				"device": devName, "source": path, "error": "读取标准清单失败：" + err.Error(),
+				"standard": standard, "local": local, "missing": []string{}, "extra": []string{},
+			})
+			return
+		}
+		standard = parseRuleDoc(string(data))
+		localSet := make(map[string]bool, len(local))
+		for _, rule := range local {
+			localSet[rule] = true
+		}
+		standardSet := make(map[string]bool, len(standard))
+		var missing, extra []string
+		for _, e := range standard {
+			standardSet[e.Rule] = true
+			if !localSet[e.Rule] {
+				missing = append(missing, e.Rule)
+			}
+		}
+		for _, rule := range local {
+			if !standardSet[rule] {
+				extra = append(extra, rule)
+			}
+		}
+		writeJSON(w, map[string]any{
+			"device": devName, "source": path,
+			"standard": standard, "local": local, "missing": missing, "extra": extra,
 		})
 	})
 

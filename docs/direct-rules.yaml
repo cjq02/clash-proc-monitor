@@ -1,0 +1,25 @@
+# 直连规则标准清单（两台机器共用，跟着 git pull 走）
+#
+# 面板「直连规则」按钮会读这个文件，和本机 Clash Verge 的 prepend 规则对比，
+# 标出本机还没配的项。文件改完不用重编译、不用重启服务，下次打开弹窗就是新的。
+#
+# 格式跟 Clash Verge 的规则扩展文件一样：一行一条，放在 prepend 下面。
+# 行尾 # 后面是说明，只给面板看，复制到 Clash Verge 时不会被带过去（复制按钮
+# 只复制规则本身）。append / delete 保持空。
+#
+# 加规则前先看 docs/clash-direct-rules.md 第 2 步，在目标机器上探一下直连可达性；
+# 直连是拿速度换额度，别照抄别机器的结论。
+prepend:
+  - 'DOMAIN-SUFFIX,opencode.ai,DIRECT'                         # 占大头流量，省额度
+  - 'DOMAIN-SUFFIX,registry.npmjs.org,DIRECT'                  # 开发依赖下载
+  - 'DOMAIN-SUFFIX,saasexch.com,DIRECT'                        # 业务站点
+  - 'DOMAIN-SUFFIX,saasexch.co,DIRECT'                         # 业务站点
+  - 'DOMAIN-SUFFIX,vscode-cdn.net,DIRECT'                      # 开发依赖下载
+  - 'DOMAIN-SUFFIX,downloads.marketplace.jetbrains.com,DIRECT' # JetBrains 插件整包（Qoder 一次 318MB）
+  - 'DOMAIN-SUFFIX,speed.cloudflare.com,DIRECT'                # 测速校准，不想算进额度
+  # ↓ 早期零散规则：目前只在 CJQ-LAPTOP 上，CJQ-HOME 没配；按需添加
+  - 'DOMAIN,www.workbuddy.ai,DIRECT'
+  - 'DOMAIN-SUFFIX,w.hcaptcha.com,DIRECT'
+  - 'DOMAIN-SUFFIX,91.189.91.157:123,DIRECT'
+append: []
+delete: []

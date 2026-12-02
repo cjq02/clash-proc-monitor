@@ -96,7 +96,8 @@ $env:MIHOMO_SECRET = "你的secret"
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/health` | 存活检查（含内存窗口起点 `memory_cutoff`、`quota`、`reset_tz`） |
+| `GET /api/health` | 存活检查（含内存窗口起点 `memory_cutoff`、`quota`、`reset_tz`、配置的订阅名列表 `subs`） |
+| `GET /api/rules` | 直连规则同步：读仓库里的 `docs/direct-rules.yaml`（`-rules-file` 可改路径），与本机 Clash Verge 的 `prepend` 规则对比，返回 `standard`（含 `note`）、`local`、`missing`（标准里有、本机没配）、`extra`（本机有、标准里没有）；文件每次请求都重读，`git pull` 后无需重编译 |
 | `GET /api/quota?f_sub=&f_device=` | 当前计费周期的已用量 `used` 与周期边界（`start`/`end`/`prev_start`）；`used` 只算代理流量、按倍率折算，并跟随 `f_device` / `f_sub` 过滤（都不给时是全部设备合计），`start`/`end` 不受设备影响；`sub_total`/`sub_used`/`sub_updated`/`sub_live` 来自订阅链接的 `subscription-userinfo`（定时直读，失败退回 profiles.yaml），用于显示总额度与剩余 |
 | `GET /api/aggregate?start=&end=&dimension=&limit=` | 按维度聚合 |
 | `GET /api/series?start=&end=&step=&limit=&dim=` | 时间序列：按 `step` 秒分桶（空桶也返回），给面板柱状图用；每桶带 `up`/`down` 和仅代理的 `proxy_up`/`proxy_down`，`dim=proc|host|rule|chain|ip` 时再带 `segs`（该维度值的分段，最多 8 段 + 「其他」） |
