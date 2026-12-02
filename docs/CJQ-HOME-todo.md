@@ -201,7 +201,7 @@ $q = Invoke-RestMethod 'http://127.0.0.1:18081/api/quota?f_device=CJQ-HOME'
 
 - 订阅下拉应列出 2 个：`trojanflare`（当前）+ `xsus`；没有「全部订阅」。
 - 额度行显示 `CJQ-HOME 本月 …`；选「全部设备」时是两台合计。
-- 弹窗里 B 机应有 3 条 ⚠（A 机独有的早期零散规则），A 机是 0 条。**别照抄**：按 `docs/clash-direct-rules.md` 第 2 步在 B 机实测直连速度后再决定加不加（JetBrains CDN 在 B 机直连 ~17 MB/s，和 A 机完全不同）。
+- 弹窗里 B 机应有 **5 条 ⚠**：3 条 A 机独有的早期零散规则（`www.workbuddy.ai` / `w.hcaptcha.com` / `91.189.91.157:123`）+ 12-02 新增的 `download.codebuddy.ai` / `openai.gallerycdn.vsassets.io`；A 机是 0 条。**别照抄**：按 `docs/clash-direct-rules.md` 第 2 步在 B 机实测直连速度后再决定加不加（JetBrains CDN 在 B 机直连 ~17 MB/s，和 A 机完全不同）。这两个新域名在 A 机 DIRECT 探测是 462ms / 214ms，但 delay 只证明连得上，B 机要自己测速率。
 
 ### 7.4 以后改规则清单
 

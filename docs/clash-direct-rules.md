@@ -125,6 +125,8 @@ A 机现有内容（**参考，不要整段照抄到 B 机**）：
 | `speed.cloudflare.com` | 测速校准，不想算进额度 |
 | `www.workbuddy.ai`、`w.hcaptcha.com`、`91.189.91.157:123` | 早期零散规则 |
 | `downloads.marketplace.jetbrains.com` | JetBrains 插件整包（Qoder 一次 318 MB） |
+| `download.codebuddy.ai` | WorkBuddyAI 更新包，2026-12-02 一天 514 MB；Tencent COS，DIRECT 探测 462 ms |
+| `openai.gallerycdn.vsassets.io` | VS Code 扩展市场 CDN，同日 367 MB；DIRECT 探测 214 ms。注意和 `vscode-cdn.net` 不是一家，现有规则盖不住 |
 
 ---
 
@@ -140,6 +142,8 @@ Start-Process $exe
 Start-Sleep -Seconds 12
 Get-Process clash-verge,verge-mihomo | Select-Object Id,ProcessName,StartTime
 ```
+
+> 12 秒只是下限：2026-12-02 实测 mihomo 花了约 **2 分钟**才真正就绪（进程 PID 都换了），期间 9097 能 TCP 连上但 HTTP 不回、7897 代理也超时。**必须轮询到 `/version` 有响应再往下走**，别看到进程在就以为好了。
 
 会断流几秒（代理连接重连），属正常。**重启后先确认 mihomo 活着再往下走**：
 
