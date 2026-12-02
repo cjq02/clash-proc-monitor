@@ -403,8 +403,9 @@ function readState() {
   const devs = p.getAll('f_device').filter(Boolean);
   selDevice = devs[0] || '';                                  // 单选；老链接带多个就只认第一个
   devPinned = devs.length > 0 || p.get('dev') === 'all';
-  selSub = p.get('f_sub') || '';
-  subPinned = !!selSub || p.get('sub') === 'all';
+  const rawSub = p.get('f_sub') || '';
+  selSub = rawSub === 'all' ? '' : rawSub;      // 老链接的 sub=all 当成未指定
+  subPinned = !!selSub;                         // 订阅下拉没有“全部”，空值一律回落到当前订阅
   if (p.has('path')) {
     // 形如 path=proc,host&f_proc=xx.exe&f_host=api.example.com
     const dims = (p.get('path') || '').split(',').filter(d => DIM_NAMES[d]);
@@ -422,7 +423,7 @@ function writeState() {
   p.set('weighted', weighted ? '1' : '0');
   if (selDevice) p.set('f_device', selDevice);
   else p.set('dev', 'all');                       // 显式“全部”，刷新后不再套默认设备
-  if (selSub) p.set('f_sub', selSub); else p.set('sub', 'all');
+  if (selSub) p.set('f_sub', selSub); else p.set('sub', 'all');   // 仅兼容老链接；正常总有订阅
   if (trail.length) {
     p.set('path', trail.map(t => t.dim).join(','));
     trail.forEach(t => p.set('f_' + t.dim, t.value));
@@ -441,8 +442,8 @@ function applyUI() {
   $('devlabel').textContent = selDevice || '全部';
   $('devbtn').title = selDevice || '全部设备';
   $('devbtn').classList.toggle('on', !!selDevice);
-  $('sublabel').textContent = selSub || '全部';
-  $('subbtn').title = selSub || '全部订阅';
+  $('sublabel').textContent = selSub || '—';
+  $('subbtn').title = selSub ? '当前订阅：' + selSub : '没有订阅数据（检查 -sub-file）';
   $('subbtn').classList.toggle('on', !!selSub);
 }
 
@@ -557,8 +558,12 @@ async function toggleSubMenu() {
   if (curSub && !items.some(i => i.label === curSub)) items.unshift({ label: curSub, total: 0 }); // 刚切订阅、本区间还没流量
   const row = (val, name, valText, badge) => `<button class="dd-item${selSub === val ? ' on' : ''}" data-val="${escapeHtml(val)}">
       <span class="tick">${selSub === val ? '✓' : ''}</span><span class="name">${escapeHtml(name)}${badge ? `<span class="tag">${escapeHtml(badge)}</span>` : ''}</span><span class="val">${valText}</span></button>`;
-  menu.innerHTML = row('', '全部订阅', '') + '<div class="dd-sep"></div>' +
-    items.map(it => row(it.label, it.label, fmt(it.total), it.label === curSub ? '当前' : '')).join('');
+  if (!items.length) {
+    menu.innerHTML = '<div class="dd-empty">没有订阅数据（检查 -sub-file）</div>';
+    return;
+  }
+  // 不提供空值选项：监控只记录当前生效订阅的流量，选空值没有意义
+  menu.innerHTML = items.map(it => row(it.label, it.label, fmt(it.total), it.label === curSub ? '当前' : '')).join('');
   menu.querySelectorAll('[data-val]').forEach(b => b.onclick = () => {
     selSub = b.dataset.val;
     applyFilters();
