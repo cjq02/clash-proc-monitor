@@ -616,7 +616,11 @@ function renderCrumb() {
 // 额度进度：只算代理流量、按倍率折算，周期边界由服务端的 -reset-tz 决定
 async function loadQuota() {
   try {
-    const qs = selSub ? '?f_sub=' + encodeURIComponent(selSub) : '';
+    // 用量跟随设备 / 订阅下拉；下钻（trail）是表格层级，不影响额度统计
+    const parts = [];
+    if (selSub) parts.push('f_sub=' + encodeURIComponent(selSub));
+    if (selDevice) parts.push('f_device=' + encodeURIComponent(selDevice));
+    const qs = parts.length ? '?' + parts.join('&') : '';
     curQuota = await (await fetch('/api/quota' + qs)).json();
   } catch (e) {
     curQuota = null;
@@ -647,7 +651,7 @@ function renderQuota() {
       + ` · 剩余 <b>${fmt(remain)}</b> · 已用 ${fmt(used)} (${pct.toFixed(1)}%)`
       + (used >= total ? ' · <b>已超额</b>' : '')
       + (q.sub_updated ? ` · 额度更新于 ${fmtTime(q.sub_updated * 1000)}${q.sub_live ? '（实时）' : '（Verge）'}` : '');
-    if (localUsed) extra += `本机本月 ${fmt(localUsed)}（仅代理·倍率折算）`;
+    if (localUsed) extra += `${q.device ? escapeHtml(q.device) + ' 本月' : '本月合计'} ${fmt(localUsed)}（仅代理·倍率折算）`;
     if (q.sub_expire) extra += (extra ? ' · ' : '') + `到期 ${fmtTime(q.sub_expire * 1000)}`;
   } else {
     const elapsed = Math.max(0, q.end - q.start);
@@ -670,7 +674,7 @@ function renderQuota() {
     + `<span class="quota-bar"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i></span>`
     + (extra ? `<span>${extra}</span>` : '');
   el.title = fromClash
-    ? '总额度 / 已用来自订阅链接返回的 subscription-userinfo（默认每 5 分钟直读一次，见 -sub-poll）；剩余 = 总额度 − 已用。拿不到订阅链接时退回 Clash Verge 更新订阅时写入 profiles.yaml 的值。本机本月是本工具按代理流量、节点倍率折算的统计。'
+    ? '总额度 / 已用来自订阅链接返回的 subscription-userinfo（默认每 5 分钟直读一次，见 -sub-poll）；剩余 = 总额度 − 已用。拿不到订阅链接时退回 Clash Verge 更新订阅时写入 profiles.yaml 的值。后面的「XX 本月」是本工具按代理流量、节点倍率折算的统计，跟随设备 / 订阅下拉过滤；选「全部设备」时为合计。'
     : '口径：仅代理流量，按节点倍率折算；周期由服务端 -reset-tz 决定';
 }
 

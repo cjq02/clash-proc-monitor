@@ -1532,8 +1532,9 @@ func main() {
 	// /api/quota 有两套数：
 	//   - sub_total / sub_used 来自 Clash Verge 的 profiles.yaml（订阅站的
 	//     subscription-userinfo，订阅更新时才刷新），用于显示总额度和剩余；
-	//   - used 是本工具按 reset-tz 月界统计的本机代理流量（倍率折算），
-	//     同时给「本月 / 上月」预设提供边界。
+	//   - used 是本工具按 reset-tz 月界、f_device / f_sub 过滤统计的代理流量
+	//     （排除 DIRECT、按倍率折算）。start/end 给「本月 / 上月」预设提供边界，
+	//     不受设备过滤影响。
 	mux.HandleFunc("/api/quota", func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		from, end, prev := periodBounds(now, resetLoc)
@@ -1542,6 +1543,10 @@ func main() {
 		if qsub == "all" {
 			qsub = ""
 		}
+		qdev := r.URL.Query().Get("f_device")
+		if qdev == "all" {
+			qdev = ""
+		}
 		si := subs.info(qsub)
 		up, down := int64(0), int64(0)
 		if quota > 0 || si.total > 0 {
@@ -1549,14 +1554,18 @@ func main() {
 			if qsub != "" {
 				filters = append(filters, filter{Dim: "sub", Vals: []string{qsub}})
 			}
-			// 本机用量只算代理流量（DIRECT 不消耗订阅），并按节点倍率折算
+			if qdev != "" {
+				filters = append(filters, filter{Dim: "device", Vals: []string{qdev}})
+			}
+			// 用量只算代理流量（DIRECT 不消耗订阅），并按节点倍率折算；
+			// 跟随设备 / 订阅过滤，时间边界仍然只看月界
 			res := queryFn("sub", filters, true, true, from, end, 0)
 			up, down = res.up, res.down
 		}
 		writeJSON(w, map[string]any{
 			"quota": quota, "used": up + down, "up": up, "down": down,
 			"start": from, "end": end, "prev_start": prev, "next_start": next,
-			"reset_tz": resetLoc.String(), "sub": qsub, "weighted": true,
+			"reset_tz": resetLoc.String(), "sub": qsub, "device": qdev, "weighted": true,
 			"sub_name": si.name, "sub_total": si.total, "sub_used": si.used(),
 			"sub_up": si.upload, "sub_down": si.download,
 			"sub_updated": si.updated, "sub_expire": si.expire, "sub_live": si.live,
