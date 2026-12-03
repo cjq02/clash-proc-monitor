@@ -220,3 +220,9 @@ $q = Invoke-RestMethod 'http://127.0.0.1:18081/api/quota?f_device=CJQ-HOME'
 - 启动日志：`env: loaded 9 vars from D:\Me\Git\clash-proc-monitor\.env` → `storage: mysql` → `sub quota: refreshed 2/2`。
 - 遗留：做验收时 **Clash Verge 主程序没在运行**（只有 `clash-verge-service`），`127.0.0.1:9097` 拒绝连接，日志持续 `poll error`。启动 Clash Verge 后才会继续采流量；这与本次改动无关。
 - 5 条缺失规则**没有**直接加：按 7.3 的说明，需先在 B 机实测直连速率再决定。
+
+## 8. 2026-12-03：修重复下钻（`d35f00a`）
+
+A 机已上线。前端 `canDrill()` 加了「当前维度已被 trail 过滤过就不再下钻」的判断：之前「进程 → 域名」后表头切回进程、只剩 `f_proc` 锁死的一行还能点，会塞重复过滤、面包屑出现两个相同进程。
+
+**B 机要做**：`git pull` + **重编译 exe** + 重启任务（和 7.1 一样，`web/index.html` 是 embed 的，只 pull 不重编还是旧行为）。验收：点任意进程 → 域名，再点域名时表格不再可下钻（行没有手型 / 不再有 `drill-hint`）；从「按域名」入口点进去仍可反查进程。
