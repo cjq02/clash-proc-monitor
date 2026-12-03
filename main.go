@@ -1620,6 +1620,9 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// 页面是 //go:embed 进二进制的，重编/重启后必须拿到新版本，
+		// 不能被浏览器启发式缓存住（否则改了前端还以为没改）。
+		w.Header().Set("Cache-Control", "no-store")
 		w.Write(index)
 	})
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
