@@ -497,9 +497,15 @@ function currentDim() {
   if (last.dim === 'host') return 'proc';
   return 'host';
 }
-// 当前维度已经被 trail 过滤过时不再下钻：否则「进程 → 域名」后表头切回进程，
-// 只剩已被 f_proc 锁死的一行，再点只会塞一个重复过滤（面包屑出现两个相同进程）。
-const canDrill = () => trail.length < 3 && !trail.some(t => t.dim === currentDim());
+// 当前维度已经被 trail 过滤过时不再下钻；从进程进到域名层也到此为止。
+const canDrill = () => {
+  if (trail.length >= 3) return false;
+  const cur = currentDim();
+  // 从「进程」下钻到域名后到此为止：域名行不再可点，
+  // 否则点它会切回只有一行 f_proc 锁死的进程表，再点就是重复过滤。
+  if (cur === 'host' && trail.some(t => t.dim === 'proc')) return false;
+  return !trail.some(t => t.dim === cur);
+};
 
 // skip: 取下拉选项时不要把当前维度自己的过滤带上
 // 设备是物理机器，和订阅无关：取设备列表时也跳过订阅过滤，
