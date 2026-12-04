@@ -537,7 +537,40 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 			Total: u.Int64 + d.Int64, Minutes: int(m.Int64),
 		})
 	}
-	return items, up.Int64, down.Int64, false, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, 0, false, err
+	}
+	// 域名维度额外取每个域名对应的进程（按流量降序），给面板的「进程」列用。
+	// 和 JSONL 路径的 aggregate 保持同一口径：空进程记成 (empty)。
+	if dim == "host" {
+		pq := fmt.Sprintf(`SELECT COALESCE(NULLIF(`+"`host`"+`,''),'(empty)') AS l,
+			COALESCE(NULLIF(`+"`proc`"+`,''),'(empty)') AS p,
+			CAST(ROUND(SUM((up + down) * %s)) AS SIGNED) AS t
+			FROM traffic_minute WHERE %s GROUP BY l, p ORDER BY l, t DESC`, w, cond)
+		prs, err := m.db.Query(pq, args...)
+		if err != nil {
+			return nil, 0, 0, false, err
+		}
+		byHost := make(map[string][]string)
+		for prs.Next() {
+			var l, p string
+			var t sql.NullInt64
+			if err := prs.Scan(&l, &p, &t); err != nil {
+				prs.Close()
+				return nil, 0, 0, false, err
+			}
+			byHost[l] = append(byHost[l], p)
+		}
+		if err := prs.Err(); err != nil {
+			prs.Close()
+			return nil, 0, 0, false, err
+		}
+		prs.Close()
+		for i := range items {
+			items[i].Procs = byHost[items[i].Label]
+		}
+	}
+	return items, up.Int64, down.Int64, false, nil
 }
 
 // series 按 step 秒把分钟行折叠成柱子；代理和直连分开返回，前端分两层堆叠。
@@ -663,11 +696,12 @@ func (m *mysqlStore) seriesTops(col, w, cond string, args []any) ([]string, erro
 // ---- aggregation over rows (JSONL / memory path) ----
 
 type aggItem struct {
-	Label    string `json:"label"`
-	Upload   int64  `json:"upload"`
-	Download int64  `json:"download"`
-	Total    int64  `json:"total"`
-	Minutes  int    `json:"minutes"`
+	Label    string   `json:"label"`
+	Upload   int64    `json:"upload"`
+	Download int64    `json:"download"`
+	Total    int64    `json:"total"`
+	Minutes  int      `json:"minutes"`
+	Procs    []string `json:"procs,omitempty"` // 仅 dim=host：该域名对应的进程，按流量降序
 }
 
 func labelOf(r row, dim string) string {
@@ -718,9 +752,28 @@ func matchFilters(r row, filters []filter) bool {
 	return true
 }
 
+// procNames 把「域名 → 进程 → 流量」拍平成按流量降序的进程名列表。
+func procNames(m map[string]int64) []string {
+	out := make([]string, 0, len(m))
+	for p := range m {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if m[out[i]] != m[out[j]] {
+			return m[out[i]] > m[out[j]]
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
 func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggItem {
 	acc := make(map[string]*aggItem)
 	minutes := make(map[string]map[int64]struct{})
+	var procs map[string]map[string]int64
+	if dim == "host" {
+		procs = make(map[string]map[string]int64)
+	}
 	for _, r := range rows {
 		if !matchFilters(r, filters) {
 			continue
@@ -741,11 +794,24 @@ func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggIte
 		it.Upload += up
 		it.Download += down
 		minutes[label][r.Minute] = struct{}{}
+		if procs != nil {
+			p := r.Proc
+			if p == "" {
+				p = "(empty)"
+			}
+			if procs[label] == nil {
+				procs[label] = make(map[string]int64)
+			}
+			procs[label][p] += up + down
+		}
 	}
 	out := make([]aggItem, 0, len(acc))
 	for label, it := range acc {
 		it.Total = it.Upload + it.Download
 		it.Minutes = len(minutes[label])
+		if procs != nil {
+			it.Procs = procNames(procs[label])
+		}
 		out = append(out, *it)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Total > out[j].Total })

@@ -39,6 +39,32 @@ func TestAggregateWeighted(t *testing.T) {
 	}
 }
 
+func TestAggregateHostProcs(t *testing.T) {
+	rows := []row{
+		{Host: "a.example.com", Proc: "msedge.exe", Up: 10, Down: 20},
+		{Host: "a.example.com", Proc: "Code.exe", Up: 30, Down: 40},
+		{Host: "a.example.com", Proc: "", Up: 1, Down: 2},
+		{Host: "b.example.com", Proc: "curl.exe", Up: 5, Down: 5},
+	}
+	items := aggregate(rows, "host", nil, false)
+	byHost := map[string][]string{}
+	for _, it := range items {
+		byHost[it.Label] = it.Procs
+	}
+	// 按流量降序：Code.exe 70 > msedge.exe 30 > (empty) 3
+	want := []string{"Code.exe", "msedge.exe", "(empty)"}
+	if got := byHost["a.example.com"]; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("procs for a.example.com = %v, want %v", got, want)
+	}
+	if got := byHost["b.example.com"]; fmt.Sprint(got) != fmt.Sprint([]string{"curl.exe"}) {
+		t.Fatalf("procs for b.example.com = %v", got)
+	}
+	// 非域名维度不应带 procs
+	if got := aggregate(rows, "proc", nil, false); len(got[0].Procs) != 0 {
+		t.Fatalf("proc dimension should not carry procs, got %v", got[0].Procs)
+	}
+}
+
 func TestBucketLabel(t *testing.T) {
 	// 2026-11-27 是周五，属于 ISO 第 48 周
 	ts := time.Date(2026, 11, 27, 10, 30, 0, 0, time.Local).Unix()
