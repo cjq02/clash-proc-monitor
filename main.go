@@ -540,37 +540,52 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 	if err := rows.Err(); err != nil {
 		return nil, 0, 0, false, err
 	}
-	// 域名维度额外取每个域名对应的进程（按流量降序），给面板的「进程」列用。
-	// 和 JSONL 路径的 aggregate 保持同一口径：空进程记成 (empty)。
-	if dim == "host" {
-		pq := fmt.Sprintf(`SELECT COALESCE(NULLIF(`+"`host`"+`,''),'(empty)') AS l,
-			COALESCE(NULLIF(`+"`proc`"+`,''),'(empty)') AS p,
-			CAST(ROUND(SUM((up + down) * %s)) AS SIGNED) AS t
-			FROM traffic_minute WHERE %s GROUP BY l, p ORDER BY l, t DESC`, w, cond)
-		prs, err := m.db.Query(pq, args...)
-		if err != nil {
-			return nil, 0, 0, false, err
-		}
-		byHost := make(map[string][]string)
-		for prs.Next() {
-			var l, p string
-			var t sql.NullInt64
-			if err := prs.Scan(&l, &p, &t); err != nil {
-				prs.Close()
-				return nil, 0, 0, false, err
-			}
-			byHost[l] = append(byHost[l], p)
-		}
-		if err := prs.Err(); err != nil {
-			prs.Close()
-			return nil, 0, 0, false, err
-		}
-		prs.Close()
-		for i := range items {
-			items[i].Procs = byHost[items[i].Label]
+	// 域名 → 进程、进程 → 域名的关联列表，给面板的附加列用。
+	related, err := m.relatedNames(dim, cond, args, w)
+	if err != nil {
+		return nil, 0, 0, false, err
+	}
+	for i := range items {
+		if dim == "host" {
+			items[i].Procs = related[items[i].Label]
+		} else if dim == "proc" {
+			items[i].Hosts = related[items[i].Label]
 		}
 	}
 	return items, up.Int64, down.Int64, false, nil
+}
+
+// relatedNames 为 dim=host 取每个域名对应的进程、为 dim=proc 取每个进程对应的域名，
+// 按流量降序；空值记成 (empty)，和 JSONL 路径的 aggregate 同一口径。
+func (m *mysqlStore) relatedNames(dim, cond string, args []any, w string) (map[string][]string, error) {
+	var selfCol, otherCol string
+	switch dim {
+	case "host":
+		selfCol, otherCol = "`host`", "`proc`"
+	case "proc":
+		selfCol, otherCol = "`proc`", "`host`"
+	default:
+		return nil, nil
+	}
+	q := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'(empty)') AS l,
+		COALESCE(NULLIF(%s,''),'(empty)') AS v,
+		CAST(ROUND(SUM((up + down) * %s)) AS SIGNED) AS t
+		FROM traffic_minute WHERE %s GROUP BY l, v ORDER BY l, t DESC`, selfCol, otherCol, w, cond)
+	rows, err := m.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var l, v string
+		var t sql.NullInt64
+		if err := rows.Scan(&l, &v, &t); err != nil {
+			return nil, err
+		}
+		out[l] = append(out[l], v)
+	}
+	return out, rows.Err()
 }
 
 // series 按 step 秒把分钟行折叠成柱子；代理和直连分开返回，前端分两层堆叠。
@@ -702,6 +717,7 @@ type aggItem struct {
 	Total    int64    `json:"total"`
 	Minutes  int      `json:"minutes"`
 	Procs    []string `json:"procs,omitempty"` // 仅 dim=host：该域名对应的进程，按流量降序
+	Hosts    []string `json:"hosts,omitempty"` // 仅 dim=proc：该进程对应的域名，按流量降序
 }
 
 func labelOf(r row, dim string) string {
@@ -752,8 +768,8 @@ func matchFilters(r row, filters []filter) bool {
 	return true
 }
 
-// procNames 把「域名 → 进程 → 流量」拍平成按流量降序的进程名列表。
-func procNames(m map[string]int64) []string {
+// sortedNames 把「主维度值 → 关联值 → 流量」拍平成按流量降序的名字列表。
+func sortedNames(m map[string]int64) []string {
 	out := make([]string, 0, len(m))
 	for p := range m {
 		out = append(out, p)
@@ -770,9 +786,10 @@ func procNames(m map[string]int64) []string {
 func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggItem {
 	acc := make(map[string]*aggItem)
 	minutes := make(map[string]map[int64]struct{})
-	var procs map[string]map[string]int64
-	if dim == "host" {
-		procs = make(map[string]map[string]int64)
+	// 域名维度带进程列表，进程维度带域名列表，其它维度不带。
+	var related map[string]map[string]int64
+	if dim == "host" || dim == "proc" {
+		related = make(map[string]map[string]int64)
 	}
 	for _, r := range rows {
 		if !matchFilters(r, filters) {
@@ -794,23 +811,31 @@ func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggIte
 		it.Upload += up
 		it.Download += down
 		minutes[label][r.Minute] = struct{}{}
-		if procs != nil {
-			p := r.Proc
-			if p == "" {
-				p = "(empty)"
+		if related != nil {
+			v := r.Proc
+			if dim == "proc" {
+				v = r.Host
 			}
-			if procs[label] == nil {
-				procs[label] = make(map[string]int64)
+			if v == "" {
+				v = "(empty)"
 			}
-			procs[label][p] += up + down
+			if related[label] == nil {
+				related[label] = make(map[string]int64)
+			}
+			related[label][v] += up + down
 		}
 	}
 	out := make([]aggItem, 0, len(acc))
 	for label, it := range acc {
 		it.Total = it.Upload + it.Download
 		it.Minutes = len(minutes[label])
-		if procs != nil {
-			it.Procs = procNames(procs[label])
+		if related != nil {
+			names := sortedNames(related[label])
+			if dim == "host" {
+				it.Procs = names
+			} else {
+				it.Hosts = names
+			}
 		}
 		out = append(out, *it)
 	}

@@ -157,9 +157,10 @@
   tr.row:hover td { background: #171e26; }
   th.idx, td.idx { width: 46px; color: #515a66; }
   td.label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* 域名维度的「进程」列：多个进程用顿号分隔，过长省略、悬停看全 */
-  .procs-cell { width: 18%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b8c2cc; font-size: 11.5px; }
-  .procs-cell[hidden] { display: none; }
+  .name-cell { width: 18%; }
+  /* 域名维度的「进程」/ 进程维度的「域名」列：多个值用顿号分隔，过长省略、悬停看全 */
+  .procs-cell, .hosts-cell { width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b8c2cc; font-size: 11.5px; }
+  .procs-cell[hidden], .hosts-cell[hidden] { display: none; }
   th.num, td.num { width: 96px; }
   .num { text-align: right; white-space: nowrap; }
   .num.up, .num.down { color: #b8c2cc; }
@@ -357,8 +358,9 @@
     <table>
       <thead><tr>
         <th class="idx">#</th>
-        <th>名称</th>
+        <th class="name-cell">名称</th>
         <th class="procs-cell" id="procs-th" hidden>进程</th>
+        <th class="hosts-cell" id="hosts-th" hidden>域名</th>
         <th class="num up">上传</th>
         <th class="num down">下载</th>
         <th class="num">合计</th>
@@ -1066,7 +1068,8 @@ async function load() {
     + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
 
   $('col-name').textContent = DIM_NAMES[dim];
-  $('procs-th').hidden = dim !== 'host';   // 只有域名维度显示「进程」列
+  $('procs-th').hidden = dim !== 'host';   // 域名维度显示「进程」列
+  $('hosts-th').hidden = dim !== 'proc';   // 进程维度显示「域名」列
   $('s-window').textContent = (isBucketView() ? '全部历史' : `${fmtTime(r.start)} → ${fmtTime(r.end)}`) + (weighted ? ' · 已按倍率折算' : '');
   $('drill-hint').textContent = canDrill() ? '点击行下钻' : '';
 
@@ -1083,17 +1086,19 @@ async function load() {
     $('s-updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
 
     const tb = $('rows');
-    const cols = dim === 'host' ? 7 : 6;
+    const cols = dim === 'host' || dim === 'proc' ? 7 : 6;
     if (!d.items.length) { tb.innerHTML = `<tr><td colspan="${cols}" class="empty">这段时间没有数据</td></tr>`; return; }
     tb.innerHTML = d.items.map((it, i) => {
       const bar = (it.total / max * 100).toFixed(1);
       const pct = d.total > 0 ? (it.total / d.total * 100).toFixed(1) : '0.0';
       const procs = dim === 'host' ? (it.procs || []).join('、') : '';
+      const hosts = dim === 'proc' ? (it.hosts || []).join('、') : '';
       return `
       <tr class="row${canDrill() ? '' : ' leaf'}" data-label="${escapeHtml(it.label)}">
         <td class="idx">${i + 1}</td>
-        <td class="label" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</td>
+        <td class="label name-cell" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</td>
         <td class="procs-cell"${dim === 'host' ? '' : ' hidden'} title="${escapeHtml(procs)}">${escapeHtml(procs)}</td>
+        <td class="hosts-cell"${dim === 'proc' ? '' : ' hidden'} title="${escapeHtml(hosts)}">${escapeHtml(hosts)}</td>
         <td class="num up">${fmt(it.upload)}</td>
         <td class="num down">${fmt(it.download)}</td>
         <td class="num total">${fmt(it.total)}</td>
@@ -1108,7 +1113,7 @@ async function load() {
       applyFilters();
     });
   } catch (e) {
-    $('rows').innerHTML = `<tr><td colspan="${dim === 'host' ? 7 : 6}" class="error">请求失败：${escapeHtml(e.message)}</td></tr>`;
+    $('rows').innerHTML = `<tr><td colspan="${dim === 'host' || dim === 'proc' ? 7 : 6}" class="error">请求失败：${escapeHtml(e.message)}</td></tr>`;
   }
 }
 

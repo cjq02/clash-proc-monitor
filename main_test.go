@@ -59,9 +59,21 @@ func TestAggregateHostProcs(t *testing.T) {
 	if got := byHost["b.example.com"]; fmt.Sprint(got) != fmt.Sprint([]string{"curl.exe"}) {
 		t.Fatalf("procs for b.example.com = %v", got)
 	}
-	// 非域名维度不应带 procs
-	if got := aggregate(rows, "proc", nil, false); len(got[0].Procs) != 0 {
-		t.Fatalf("proc dimension should not carry procs, got %v", got[0].Procs)
+	// 进程维度反过来带域名列表：msedge 30 + (empty) 3 > curl 10
+	procs := aggregate(rows, "proc", nil, false)
+	byProc := map[string][]string{}
+	for _, it := range procs {
+		byProc[it.Label] = it.Hosts
+	}
+	if got := byProc["msedge.exe"]; fmt.Sprint(got) != fmt.Sprint([]string{"a.example.com"}) {
+		t.Fatalf("hosts for msedge.exe = %v", got)
+	}
+	if got := byProc["(empty)"]; fmt.Sprint(got) != fmt.Sprint([]string{"a.example.com"}) {
+		t.Fatalf("hosts for (empty) = %v", got)
+	}
+	// 两边都不带对方的列表
+	if len(procs[0].Procs) != 0 || len(items[0].Hosts) != 0 {
+		t.Fatalf("cross fields should be empty: procs=%v hosts=%v", procs[0].Procs, items[0].Hosts)
 	}
 }
 
