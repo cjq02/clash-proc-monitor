@@ -231,4 +231,4 @@ A 机已上线。前端 `canDrill()` 加了「当前维度已被 trail 过滤过
 
 A 机已上线。`dim=host` 时表格在「名称」后多一列「进程」，多个进程用顿号 `、` 连接、按流量降序，过长省略、悬停看全；其它维度不显示这列。后端 `aggItem.Procs` 两条路径都填（MySQL 额外 `GROUP BY host, proc`，JSONL/内存走 `aggregate()`），**B 机也必须重编译才有这个接口字段**。
 
-**B 机要做**：`git pull` + 重编译 + 重启任务（同 7.1）。验收：顶层选「域名」，每行「名称」右边应有「进程」列，例如 `stream.binance.com → msedge.exe`、`opencode.ai → opencode.exe、server.exe、msedge.exe`；切回「进程」维度时该列消失。
+**B 机要做**：`git pull` + 重编译 + 重启任务（同 7.1）。验收：顶层选「域名」，每行「名称」右边应有「进程」列，例如 `stream.binance.com → msedge.exe`、`opencode.ai → opencode.exe、server.exe、msedge.exe`；切回「进程」维度时该列换成「域名」列（如 `msedge.exe → stream.binance.com、nbstream.binance.com、…`），名称列比关联列窄。两个维度都只显示一层关联，过长省略、悬停看全。
