@@ -226,3 +226,9 @@ $q = Invoke-RestMethod 'http://127.0.0.1:18081/api/quota?f_device=CJQ-HOME'
 A 机已上线。前端 `canDrill()` 加了「当前维度已被 trail 过滤过就不再下钻」的判断：之前「进程 → 域名」后表头切回进程、只剩 `f_proc` 锁死的一行还能点，会塞重复过滤、面包屑出现两个相同进程。
 
 **B 机要做**：`git pull` + **重编译 exe** + 重启任务（和 7.1 一样，`web/index.html` 是 embed 的，只 pull 不重编还是旧行为）。验收：**只允许下钻一层**——点任意进程 → 域名层后域名行不可点；反过来顶层选「域名」→ 点任意域名 → 进程层后进程行也不可点（没有手型 / 没有 `drill-hint`）。按天/周/月点进去之后同样是叶子。另外 `/` 响应带 `Cache-Control: no-store`（`a329614`），重编后刷新不会再拿到旧页面。
+
+## 9. 2026-12-04：域名维度加「进程」列（`6fd976f`）
+
+A 机已上线。`dim=host` 时表格在「名称」后多一列「进程」，多个进程用顿号 `、` 连接、按流量降序，过长省略、悬停看全；其它维度不显示这列。后端 `aggItem.Procs` 两条路径都填（MySQL 额外 `GROUP BY host, proc`，JSONL/内存走 `aggregate()`），**B 机也必须重编译才有这个接口字段**。
+
+**B 机要做**：`git pull` + 重编译 + 重启任务（同 7.1）。验收：顶层选「域名」，每行「名称」右边应有「进程」列，例如 `stream.binance.com → msedge.exe`、`opencode.ai → opencode.exe、server.exe、msedge.exe`；切回「进程」维度时该列消失。
