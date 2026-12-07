@@ -37,6 +37,17 @@
   .sub code { background: #1b222b; padding: 0 4px; border-radius: 4px; font-size: 12px; }
   .status { display: flex; align-items: center; gap: 7px; padding-top: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
   .status .dot { width: 6px; height: 6px; border-radius: 50%; background: #3fb950; box-shadow: 0 0 0 3px #3fb95022; }
+  /* 查询进行中：圆点跳成琥珀色，文字区显示实时计时 */
+  .status.busy .dot { background: var(--warn); box-shadow: 0 0 0 3px #f0883e33; animation: dot-pulse .9s ease-in-out infinite; }
+  .status.busy #s-updated { color: var(--warn); }
+  @keyframes dot-pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spinner {
+    width: 13px; height: 13px; flex: none; border-radius: 50%;
+    border: 2px solid #2b4a7a; border-top-color: #7fb2ff;
+    animation: spin .7s linear infinite;
+  }
+  .spinner[hidden] { display: none; }
 
   /* ---- controls ---- */
   .controls {
@@ -172,6 +183,9 @@
   .pct { width: 46px; text-align: right; color: var(--dim); font-size: 11.5px; }
   td.empty { text-align: center; color: var(--dim); padding: 40px 16px; }
   td.error { text-align: center; color: #ff7b72; padding: 40px 16px; }
+  /* 用户触发查询时把旧表格压暗，配合卡片头上的转圈，一眼能看出“正在查” */
+  #rows { transition: opacity .12s ease; }
+  #table-card.busy #rows { opacity: .45; }
 
   /* ---- 柱状图（当天曲线） ---- */
   .chart-card .card-head { padding-bottom: 4px; }
@@ -267,7 +281,7 @@
       <h1>Clash 流量监控</h1>
       <div class="sub">mihomo <code>/connections</code> · 按分钟聚合 · 设备 / 订阅 先过滤，表格按维度聚合</div>
     </div>
-    <div class="status"><span class="dot"></span><span id="s-updated">加载中…</span></div>
+    <div class="status" id="status"><span class="dot"></span><span id="s-updated">加载中…</span></div>
   </header>
 
   <section class="controls">
@@ -346,10 +360,11 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="table-card">
     <div class="card-head">
       <h2>按 <span id="col-name">进程</span> 查看</h2>
       <span class="hint" id="drill-hint"></span>
+      <span class="spinner" id="table-spinner" hidden></span>
       <div class="head-actions">
         <button id="weighted" class="ghost" title="把节点名里的「倍率:X」乘到流量上，DIRECT 始终 1x">按倍率折算</button>
         <button id="export" class="ghost">导出 CSV</button>
@@ -522,7 +537,7 @@ function applyFilters() {
   applyUI();
   writeState();
   renderCrumb();
-  load();
+  load(true);        // 用户动作：亮加载态并计时
 }
 
 function fmt(b) {
@@ -793,7 +808,7 @@ function renderChartLegend() {
     + `<em>${escapeHtml(r.label)}</em></span>`).join('');
 }
 
-async function loadSeries() {
+async function loadSeries(seq) {
   if (isBucketView()) {                      // 按天/周/月是时间桶视图，不画曲线
     $('chart-card').hidden = true;
     $('chart-tip').hidden = true;
@@ -808,7 +823,9 @@ async function loadSeries() {
   try {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    chartData = await resp.json();
+    const d = await resp.json();
+    if (seq != null && seq !== loadSeq) return;   // 已切到别的查询，别让旧曲线盖掉新的
+    chartData = d;
     chartRanked = rankChartSegs(chartData.points);
     renderChartLegend();
     let peak = 0, peakT = 0;
@@ -827,6 +844,7 @@ async function loadSeries() {
     updateChartHint();
     drawChart();
   } catch (e) {
+    if (seq != null && seq !== loadSeq) return;
     chartHintBase = '曲线加载失败：' + e.message;
     chartSpiky = false;
     chartRanked = [];
@@ -1059,34 +1077,67 @@ $('chart-scale').onclick = () => {
   drawChart();
 };
 
-async function load() {
-  await loadQuota();
-  loadSeries();          // 不 await：曲线慢一点不影响表格先出来
+// ---- 加载状态 / 计时 ----
+// 只有用户动作（切维度、改过滤、下钻）才亮加载态；每 5 秒的后台刷新不闪，
+// 否则状态灯一直跳，反而看不出“这次点击有反应”。
+let busyTick = null;
+let busyStart = 0;
+let loadSeq = 0;
+
+const fmtMs = ms => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+
+function startBusy() {
+  busyStart = performance.now();
+  $('status').classList.add('busy');
+  $('table-card').classList.add('busy');
+  $('table-spinner').hidden = false;
+  const paint = () => { $('s-updated').textContent = '查询中… ' + fmtMs(performance.now() - busyStart); };
+  paint();
+  clearInterval(busyTick);
+  busyTick = setInterval(paint, 100);
+}
+
+function stopBusy() {
+  clearInterval(busyTick);
+  busyTick = null;
+  $('status').classList.remove('busy');
+  $('table-card').classList.remove('busy');
+  $('table-spinner').hidden = true;
+}
+
+async function load(userAction) {
+  const seq = ++loadSeq;
+  const t0 = performance.now();
   const dim = currentDim();
-  const r = range();
-  const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=200`
-    + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
-
-  $('col-name').textContent = DIM_NAMES[dim];
-  $('procs-th').hidden = dim !== 'host';   // 域名维度显示「进程」列
-  $('hosts-th').hidden = dim !== 'proc';   // 进程维度显示「域名」列
-  $('s-window').textContent = (isBucketView() ? '全部历史' : `${fmtTime(r.start)} → ${fmtTime(r.end)}`) + (weighted ? ' · 已按倍率折算' : '');
-  $('drill-hint').textContent = canDrill() ? '点击行下钻' : '';
-
+  const cols = dim === 'host' || dim === 'proc' ? 7 : 6;
+  if (userAction) startBusy();
   try {
+    await loadQuota();
+    if (seq !== loadSeq) return;      // 期间又点了别的，别拿旧结果覆盖
+    loadSeries(seq);                  // 不 await：曲线慢一点不影响表格先出来
+    const r = range();
+    const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=200`
+      + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
+
+    $('col-name').textContent = DIM_NAMES[dim];
+    $('procs-th').hidden = dim !== 'host';   // 域名维度显示「进程」列
+    $('hosts-th').hidden = dim !== 'proc';   // 进程维度显示「域名」列
+    $('s-window').textContent = (isBucketView() ? '全部历史' : `${fmtTime(r.start)} → ${fmtTime(r.end)}`) + (weighted ? ' · 已按倍率折算' : '');
+    $('drill-hint').textContent = canDrill() ? '点击行下钻' : '';
+
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const d = await resp.json();
+    if (seq !== loadSeq) return;
     if (BUCKET_DIMS.includes(dim)) d.items.sort((a, b) => a.label.localeCompare(b.label)); // 日期/周/月按时间正序
     const max = Math.max(1, ...d.items.map(i => i.total));
     $('s-up').textContent = fmt(d.upload);
     $('s-down').textContent = fmt(d.download);
     $('s-total').textContent = fmt(d.total);
     $('s-note').textContent = d.truncated ? '数据量过大，已截断' : '';
-    $('s-updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
+    $('s-updated').textContent = `更新于 ${new Date().toLocaleTimeString()} · 耗时 ${fmtMs(performance.now() - t0)}`;
 
     const tb = $('rows');
-    const cols = dim === 'host' || dim === 'proc' ? 7 : 6;
     if (!d.items.length) { tb.innerHTML = `<tr><td colspan="${cols}" class="empty">这段时间没有数据</td></tr>`; return; }
     tb.innerHTML = d.items.map((it, i) => {
       const bar = (it.total / max * 100).toFixed(1);
@@ -1113,7 +1164,11 @@ async function load() {
       applyFilters();
     });
   } catch (e) {
-    $('rows').innerHTML = `<tr><td colspan="${dim === 'host' || dim === 'proc' ? 7 : 6}" class="error">请求失败：${escapeHtml(e.message)}</td></tr>`;
+    if (seq !== loadSeq) return;
+    $('rows').innerHTML = `<tr><td colspan="${cols}" class="error">请求失败：${escapeHtml(e.message)}</td></tr>`;
+    $('s-updated').textContent = `请求失败 · ${fmtMs(performance.now() - t0)}`;
+  } finally {
+    if (seq === loadSeq) stopBusy();
   }
 }
 
@@ -1213,8 +1268,8 @@ applyDefaults().then(() => {
   writeState();
   applyUI();
   renderCrumb();
-  load();
-  setInterval(load, 5000);
+  load(true);
+  setInterval(() => load(false), 5000);
 });
 </script>
 </body>
