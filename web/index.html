@@ -558,6 +558,13 @@ function fmtTime(ts) {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+// 到期日要跨年看，必须带年份（额度更新时刻是近期时间，仍用 fmtTime）
+function fmtTimeY(ts) {
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 // ---- 设备 / 订阅 下拉 ----
 let openMenu = null;
 
@@ -720,11 +727,11 @@ function renderQuota() {
   let label, extra = '';
   if (fromClash) {
     label = `<b>${escapeHtml(q.sub_name || '订阅')}</b> 总额度 <b>${fmt(total)}</b>`
-      + ` · 剩余 <b>${fmt(remain)}</b> · 已用 ${fmt(used)} (${pct.toFixed(1)}%)`
+      + ` · 剩余 <b>${fmt(remain)}</b> · 已用 <b>${fmt(used)}</b> (${pct.toFixed(1)}%)`
       + (used >= total ? ' · <b>已超额</b>' : '')
       + (q.sub_updated ? ` · 额度更新于 ${fmtTime(q.sub_updated * 1000)}${q.sub_live ? '（实时）' : '（Verge）'}` : '');
-    if (localUsed) extra += `${q.device ? escapeHtml(q.device) + ' 本月' : '本月合计'} ${fmt(localUsed)}（仅代理·倍率折算）`;
-    if (q.sub_expire) extra += (extra ? ' · ' : '') + `到期 ${fmtTime(q.sub_expire * 1000)}`;
+    if (localUsed) extra += `${q.device ? escapeHtml(q.device) + ' 本月' : '本月合计'} <b>${fmt(localUsed)}</b>（仅代理·倍率折算）`;
+    if (q.sub_expire) extra += (extra ? ' · ' : '') + `到期 ${fmtTimeY(q.sub_expire * 1000)}`;
   } else {
     const elapsed = Math.max(0, q.end - q.start);
     let tail = used >= total ? ' · <b>已超额</b>' : '';
