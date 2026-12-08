@@ -18,16 +18,15 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $logPath = Join-Path $root 'install.log'
 
-# Prefer the MSI build of PowerShell 7 (C:\Program Files\PowerShell\7\pwsh.exe):
-# a normal console app, so -WindowStyle Hidden works and it can run elevated.
-# Fall back to the inbox powershell.exe (5.1) when the MSI build is missing.
-# NEVER use the Microsoft Store build (the WindowsApps alias): it cannot run
-# elevated (ACCESS_DENIED) and its -WindowStyle Hidden is unreliable, which
-# leaves an empty console window at logon (2026-12-08 incident).
-# The launcher scripts stay ASCII-only and 5.1-compatible either way.
+# Autostart always uses the inbox powershell.exe (5.1). Decision 2026-12-08:
+#   - the Microsoft Store build of pwsh is an MSIX app: it cannot run elevated
+#     (ACCESS_DENIED / 0xC0070005) and its -WindowStyle Hidden is unreliable,
+#     which left an empty console window at logon (2026-12-08 incident);
+#   - we are not switching to the MSI build either, 5.1 is enough for the
+#     launcher (wait for the tunnel, Start-Process the exe, restart loop).
+# 5.1 ships with Windows, hides reliably and has no AppX activation dependency.
+# The launcher scripts stay ASCII-only and 5.1-compatible.
 function Resolve-ShellExe {
-  $msi = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
-  if (Test-Path -LiteralPath $msi) { return $msi }
   return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
 }
 $shellExe = Resolve-ShellExe
