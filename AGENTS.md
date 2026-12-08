@@ -124,7 +124,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 - 存储：**远程 MySQL** `43.138.230.64:3306/clash_traffic`，表 `traffic_minute`（`schema.sql` 只在服务器上跑过一次，客户端不用建表）
 - 连库走 **SSH 隧道**（2026-11-30 起，两台都走）：DSN 一律写 `tcp(127.0.0.1:<本地端口>)`，不再连公网 3306
-  - A 机：`127.0.0.1:13360` → `cjq.tencent:3306`，隧道脚本 `D:\me\git\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起（优先 `pwsh`，5.1 兜底），断线 5 秒重连。建计划任务需要管理员，所以走 Startup
+  - A 机：`127.0.0.1:13360` → `cjq.tencent:3306`，隧道脚本 `D:\me\git\clash-proc-monitor\autostart\mysql-tunnel.ps1`（ASCII-only，别写中文注释：Windows PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8，会报「字符串缺少终止符」），由 Startup 的 `ClashProcMonitorTunnel.vbs` 拉起（2026-12-08 起优先 MSI 版 `C:\Program Files\PowerShell\7\pwsh.exe`，没有就退回 inbox 5.1，**不再用 Store pwsh**），断线 5 秒重连。建计划任务需要管理员，所以走 Startup
   - B 机：复用 `opencode-go-analysis` 那套**隧道管理器**（计划任务 `ssh-tunnels` 登录触发，脚本 `D:\Me\Git\opencode-go-analysis\deploy\ssh-tunnels.ps1`，配置 `%LOCALAPPDATA%\ssh-tunnels\tunnels.json`）。一个 `ssh -N` 进程带所有 `-L`：`127.0.0.1:3306:127.0.0.1:3306` 和 `127.0.0.1:13306:127.0.0.1:3306`（同一个 `cjq.tencent`）。日志 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log`，单主机 stderr 在 `err\`；改 `tunnels.json` 会自动重启该主机并接管同别名的残留 ssh
   - 2026-11-30 实测 B 机直连公网 `43.138.230.64:3306` 握手直接 EOF（`packets.go:58 unexpected EOF` → `mysql: invalid connection`，进程 exit 1，监控从 11-28 起就停了），切到隧道后恢复。**两台都在隧道上，公网 3306 可以关了**
 - **每台机器一个 `-device`，必须唯一**，面板靠它分设备。改系统主机名**不会**自动改 `-device`——它写死在启动脚本里
@@ -137,9 +137,11 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 - 仓库 / 二进制：`D:\me\git\clash-proc-monitor\clash-proc-monitor.exe`
 - 设备名 `CJQ-LAPTOP`：机器原名 `LAPTOP-CJQ`，2026-11-27 改名。`-device` 不在 exe 里，在仓库根 `.env` 的 `CPM_DEVICE`，改名后必须手动同步并重启任务
-- 自启：计划任务 `ClashProcMonitorAutostart`（用户 `Lenovo`，登录后延迟 20s），动作是
-  `pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\git\clash-proc-monitor\autostart\launch-18081.ps1"`
-  - 2026-11-30 起任务和自启项都换成 **PowerShell 7**（`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`）；5.1 只作兜底
+- 自启：计划任务 `ClashProcMonitorAutostart`（用户 `Lenovo`，登录后延迟 20s），动作由 `install.ps1` 解析：
+  `<C:\Program Files\PowerShell\7\pwsh.exe 或 powershell.exe> -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\git\clash-proc-monitor\autostart\launch-18081.ps1"`
+  - **2026-12-08 起：自启优先用 MSI 版 PowerShell 7**（`C:\Program Files\PowerShell\7\pwsh.exe`，安装时勾选 Add to PATH），没有就退回 inbox `powershell.exe` 5.1；**绝不用 Store 版 pwsh**。原因：Store 版当天出现 `ACCESS_DENIED`（`failed to spawn ... pwsh.EXE: OS Error -1073283067` = `0xC0070005`）起不来、不能提权，而且它的 `-WindowStyle Hidden` 不可靠，登录后会留一个**空的 pwsh 窗口**，用户关掉它监控就没起来（2026-12-08 事故）。MSI 版是普通控制台程序，隐藏窗口和提权都正常；`autostart\install.ps1` 的 `Resolve-ShellExe` 按这个顺序解析，隧道 VBS 同步改掉
+  - **注意 7.7.0 起官方不再发 MSI**（只有 Store/msixbundle、zip、rpm/deb/pkg）：2026-12-08 装的是最后一个带 MSI 的稳定版 **7.6.10**（`PowerShell-7.6.10-win-x64.msi`，装到 `C:\Program Files\PowerShell\7`，和 Store 版可以共存）；要升级时先确认新版本还发不发 MSI，别又装回 Store 版
+  - **已有任务不会自己变**：pull 之后要重新跑一次 `autostart\install.cmd`（会弹 UAC），`-SwitchNow` 会顺手把旧 exe 停掉、用新动作拉起
   - **设备名 / 端口 / DSN 都在仓库根 `.env` 里**（`launch-18081.ps1` 只传 `-env-file`），改完要重启任务才生效
   - 2026-11-27 21:20 由 `autostart\install.ps1` / `install.cmd` 安装，同时把 Startup 里的 `ClashProcMonitor.vbs`、`ClashTrafficMonitor.vbs`、`Clash Verge.lnk` 移到了 `autostart\backup-20261127-212013\`——**Startup 里只留隧道用的 `ClashProcMonitorTunnel.vbs`，别再放监控的 vbs，会和任务抢 18081**
   - 同一套还有 `ClashVergeAutostart`；旧版 18888 的 `ClashTrafficMonitorAutostart` 和它的项目目录 `D:\me\docs\traffic-monitor` 已于 2026-11-30 删除（别再找它）
@@ -158,9 +160,9 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 - **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo.md`；2026-12-02 00:36 已全部完成（配置改名并搬到仓库根、重编译、重启任务、四项验收通过）。**
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动器把 exe 的 **stderr** 重定向进去，Go 的 `log` 全走 stderr；**每次启动轮转**，上一轮在 `monitor.log.1`；stdout 另有 `monitor.log.out`）
-- 自启：计划任务 `clash-proc-monitor`，**登录时**触发，动作是
-  `pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\Me\Git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`，失败自动重启 3 次
-  - 2026-12-02 起和 A 机共用 `autostart\launch-18081.ps1`，**不再用 `cmd /c start-monitor.cmd`，任务不再有可见的 cmd 窗口**（GUI 子系统 exe + `-WindowStyle Hidden` 的 pwsh，进程树是 pwsh → exe，没有 cmd）
+- 自启：计划任务 `clash-proc-monitor`，**登录时**触发，动作由 `install.ps1` 解析：
+  `<C:\Program Files\PowerShell\7\pwsh.exe 或 powershell.exe> -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\Me\Git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`，失败自动重启 3 次
+  - 2026-12-02 起和 A 机共用 `autostart\launch-18081.ps1`，**不再用 `cmd /c start-monitor.cmd`，任务不再有可见的 cmd 窗口**（GUI 子系统 exe + `-WindowStyle Hidden` 的解释器，进程树是 powershell → exe，没有 cmd）。2026-12-08 起解释器 MSI pwsh 优先、5.1 兜底，和 A 机一致；B 机同样要重跑一次 `autostart\install.cmd` 才能改过来
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
   - 任务 principal 必须写当前机器名 `CJQ-HOME\Jacquin`：机器改过名（`DESKTOP-970C7FI`），旧 SID 会让 `Set-ScheduledTask` 报「账户名与安全标识间无任何映射」
@@ -207,11 +209,12 @@ B 机 `prepend`（2026-11-30 从 A 同步了前 7 条，两份规则文件里一
 
 ## 坑
 
-- **Windows 部署一律用 `-H=windowsgui` 编译**（2026-12-01）：控制台版 exe 会附加到启动器（pwsh / cmd）的控制台，关掉那个窗口就等于杀掉服务（`lastResult=3221225786` / `0xC000013A`）。GUI 子系统的 exe 不创建也不附加控制台，关启动器窗口不影响服务。`-WindowStyle Hidden` 对 Store 版 `WindowsApps\pwsh.exe` 不可靠，别指望它。本地调试仍用普通 `go build` 看日志
+- **Windows 部署一律用 `-H=windowsgui` 编译**（2026-12-01）：控制台版 exe 会附加到启动器（powershell / cmd）的控制台，关掉那个窗口就等于杀掉服务（`lastResult=3221225786` / `0xC000013A`）。GUI 子系统的 exe 不创建也不附加控制台，关启动器窗口不影响服务。`-WindowStyle Hidden` 对 Store 版 `WindowsApps\pwsh.exe` 不可靠（2026-12-08 登录后留了个空 pwsh 窗口，用户关掉后监控没起来）；2026-12-08 起自启链路改为 MSI 版 pwsh 优先、inbox 5.1 兜底，**不要用 Store 版 pwsh 跑自启**。本地调试仍用普通 `go build` 看日志
 - 端口 8080 / 18080 在 A 机被别的进程占着；**18888 空着但别用**（那是旧版第三方面板的端口，2026-11-30 已下线，测试统一用 **18081**）
 - **改 `-device` 不会迁移历史**：库里旧行仍挂在旧名字下，面板会多出一台设备，需要 `UPDATE traffic_minute SET device=<新名> WHERE device=<旧名>` 回填；要避免主键冲突就先确认新名字下没有行
 - **改名后下拉里仍出现旧设备名**（2026-11-30 踩过）：一是仓库根 `.env` 的 `CPM_DEVICE` 没改（改完还要重启任务），二是库里残留旧名字的行。两者都要处理，处理完 `SELECT DISTINCT device` 应该只剩真实设备
-- **隧道不要重复拉起**（2026-12-01 踩过）：Startup 的 `ClashProcMonitorTunnel.vbs` / 手动测试多起一次，会留下多个 `ssh -L 13360`，Windows 允许两个 socket 绑同一端口，流量随机落到其中一个。`Get-NetTCPConnection -LocalPort 13360 -State Listen` 应该只有 **1 个** OwningProcess；多了就先杀所有 `mysql-tunnel.ps1` 的 pwsh 循环，再杀残留 ssh，最后只从一个 vbs 拉起
+- **隧道不要重复拉起**（2026-12-01 踩过）：Startup 的 `ClashProcMonitorTunnel.vbs` / 手动测试多起一次，会留下多个 `ssh -L 13360`，Windows 允许两个 socket 绑同一端口，流量随机落到其中一个。`Get-NetTCPConnection -LocalPort 13360 -State Listen` 应该只有 **1 个** OwningProcess；多了就先杀所有 `mysql-tunnel.ps1` 的 powershell 循环，再杀残留 ssh，最后只从一个 vbs 拉起。
+- **Store 版 pwsh 起不来时**（2026-12-08）：报错形如 `failed to spawn C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.EXE: OS Error -1073283067`（`0xC0070005` = ACCESS_DENIED），常见于 Store 在后台更新/修复包的时候。表现为：用 pwsh 的任务和工具全部启动失败，但 inbox `powershell.exe` 正常。自启链路已经不用 pwsh，诊断时直接用 `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`；别用 `Get-Command pwsh` 的结果去判断「有没有 PowerShell」。
 - **重注册计划任务前先停任务**：任务在跑时提权 `Register-ScheduledTask -Force` 可能一直卡住（`install.ps1 -SwitchNow` 踩过，日志停在注册前一行）。先 `Stop-ScheduledTask` + 杀 `clash-proc-monitor`，再注册；卡住的提权 `powershell.exe` 要手动结束
 - **设备下拉不再受订阅过滤影响**（2026-11-27 修）：搜索设备列表时 `filtersQS('device')` 不带 `f_sub`，所以两台机器的 Clash Verge profile 名不同也不会互相隐藏。注意**表格本身**仍按当前选中的订阅过滤，想看某台机器在别的订阅下的流量还是要「订阅 → 全部」
 - 改 Merge 后不重启 Clash Verge 不生效（运行时配置是启动时生成的）
