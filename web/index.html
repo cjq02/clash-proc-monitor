@@ -186,6 +186,9 @@
   /* 用户触发查询时把旧表格压暗，配合卡片头上的转圈，一眼能看出“正在查” */
   #rows { transition: opacity .12s ease; }
   #table-card.busy #rows { opacity: .45; }
+  /* 曲线同理：压暗旧图，卡片头的转圈和「曲线查询中…」计时负责提示 */
+  #chart-wrap { transition: opacity .12s ease; }
+  #chart-card.busy #chart-wrap { opacity: .45; }
 
   /* ---- 柱状图（当天曲线） ---- */
   .chart-card .card-head { padding-bottom: 4px; }
@@ -348,6 +351,7 @@
     <div class="card-head">
       <h2>流量曲线</h2>
       <span class="hint" id="chart-hint"></span>
+      <span class="spinner" id="chart-spinner" hidden></span>
       <div class="head-actions">
         <div class="legend" id="chart-legend"></div>
         <button id="chart-scale" class="ghost" title="一次大下载（比如拉镜像）会把其它柱子压扁，开这个用平方根缩放看趋势">√ 压缩</button>
@@ -815,10 +819,11 @@ function renderChartLegend() {
     + `<em>${escapeHtml(r.label)}</em></span>`).join('');
 }
 
-async function loadSeries(seq) {
+async function loadSeries(seq, t0) {
   if (isBucketView()) {                      // 按天/周/月是时间桶视图，不画曲线
     $('chart-card').hidden = true;
     $('chart-tip').hidden = true;
+    stopChartBusy();
     return;
   }
   $('chart-card').hidden = false;
@@ -847,7 +852,8 @@ async function loadSeries(seq) {
     chartHintBase = `${stepName(chartData.step)}/柱 · 按${DIM_NAMES[chartData.dim] || DIM_NAMES[dim]}分段`
       + ` · ${excludeDirect ? '仅代理' : '代理 + 直连'}`
       + (weighted ? ' · 已折算倍率' : '')
-      + (peak > 0 ? ` · 峰值 ${fmtTime(peakT * 1000).slice(-5)} ${fmt(peak)}` : '');
+      + (peak > 0 ? ` · 峰值 ${fmtTime(peakT * 1000).slice(-5)} ${fmt(peak)}` : '')
+      + ` · 耗时 ${fmtMs(performance.now() - (t0 ?? performance.now()))}`;
     updateChartHint();
     drawChart();
   } catch (e) {
@@ -860,6 +866,8 @@ async function loadSeries(seq) {
     $('chart-scale').classList.remove('on');
     chartData = null;
     drawChart();
+  } finally {
+    if (seq == null || seq === loadSeq) stopChartBusy();
   }
 }
 
@@ -1112,16 +1120,39 @@ function stopBusy() {
   $('table-spinner').hidden = true;
 }
 
+// 表格和曲线是两个请求：表格先回来就结束自己的加载态，曲线的转圈/计时独立，
+// 直到 /api/series 回来（或失败）才停，避免「表已刷新但图还是旧的」的错觉。
+let chartBusyTick = null;
+let chartBusyStart = 0;
+
+function startChartBusy() {
+  chartBusyStart = performance.now();
+  $('chart-card').classList.add('busy');
+  $('chart-spinner').hidden = false;
+  const paint = () => { $('chart-hint').textContent = '曲线查询中… ' + fmtMs(performance.now() - chartBusyStart); };
+  paint();
+  clearInterval(chartBusyTick);
+  chartBusyTick = setInterval(paint, 100);
+}
+
+function stopChartBusy() {
+  clearInterval(chartBusyTick);
+  chartBusyTick = null;
+  $('chart-card').classList.remove('busy');
+  $('chart-spinner').hidden = true;
+}
+
 async function load(userAction) {
   const seq = ++loadSeq;
   const t0 = performance.now();
   const dim = currentDim();
   const cols = dim === 'host' || dim === 'proc' ? 7 : 6;
   if (userAction) startBusy();
+  if (userAction && !isBucketView()) startChartBusy();
   try {
     await loadQuota();
     if (seq !== loadSeq) return;      // 期间又点了别的，别拿旧结果覆盖
-    loadSeries(seq);                  // 不 await：曲线慢一点不影响表格先出来
+    loadSeries(seq, t0);              // 不 await：曲线慢一点不影响表格先出来
     const r = range();
     const url = `/api/aggregate?start=${r.start}&end=${r.end}&dimension=${dim}&limit=200`
       + (excludeDirect ? '&exclude_direct=1' : '') + (weighted ? '&weighted=1' : '') + filtersQS();
