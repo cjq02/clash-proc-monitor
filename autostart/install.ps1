@@ -18,10 +18,16 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $logPath = Join-Path $root 'install.log'
 
-# Everything runs under PowerShell 7 when it is installed; 5.1 is only a fallback.
+# Prefer the MSI build of PowerShell 7 (C:\Program Files\PowerShell\7\pwsh.exe):
+# a normal console app, so -WindowStyle Hidden works and it can run elevated.
+# Fall back to the inbox powershell.exe (5.1) when the MSI build is missing.
+# NEVER use the Microsoft Store build (the WindowsApps alias): it cannot run
+# elevated (ACCESS_DENIED) and its -WindowStyle Hidden is unreliable, which
+# leaves an empty console window at logon (2026-12-08 incident).
+# The launcher scripts stay ASCII-only and 5.1-compatible either way.
 function Resolve-ShellExe {
-  $pwsh = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($pwsh) { return $pwsh.Source }
+  $msi = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+  if (Test-Path -LiteralPath $msi) { return $msi }
   return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
 }
 $shellExe = Resolve-ShellExe
