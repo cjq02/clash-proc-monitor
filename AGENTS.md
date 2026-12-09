@@ -138,15 +138,17 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 - 仓库 / 二进制：`D:\me\git\clash-proc-monitor\clash-proc-monitor.exe`
 - 设备名 `CJQ-LAPTOP`：机器原名 `LAPTOP-CJQ`，2026-11-27 改名。`-device` 不在 exe 里，在仓库根 `.env` 的 `CPM_DEVICE`，改名后必须手动同步并重启任务
 - 自启：计划任务 `ClashProcMonitorAutostart`（用户 `Lenovo`，登录后延迟 20s），动作是
-  `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\git\clash-proc-monitor\autostart\launch-18081.ps1"`
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`
   - **2026-12-08 决定：自启固定用 inbox `powershell.exe` 5.1**（`autostart\install.ps1` 的 `Resolve-ShellExe` 直接返回 5.1，隧道 VBS 同）。原因：Store 版 pwsh 是 MSIX 应用，**不能提权**（`ACCESS_DENIED` / `failed to spawn ... pwsh.EXE: OS Error -1073283067` = `0xC0070005`），而且它的 `-WindowStyle Hidden` 不可靠，登录后会留一个**空的 pwsh 窗口**，用户关掉它监控就没起来（2026-12-08 事故）。也**不切 MSI 版**：启动器只需要「等隧道 + `Start-Process` + 重连」，5.1 足够；脚本保持 ASCII-only、只用 5.1 支持的语法。以后要换 MSI 再改这里并重跑 `install.cmd`
+  - **2026-12-09 加两层兜底**：`ClashProcMonitorAutostart` 除登录触发外再加「**工作站解锁时**」触发器（`MSFT_TaskSessionStateChangeTrigger`，`StateChange=8`）；另有 **`ClashProcMonitorWatchdog`** 任务每 5 分钟跑 `autostart\watchdog-18081.ps1`——健康检查失败且隧道在听时通过 `Stop/Start-ScheduledTask` 重启监控（不直接拉 exe，保留任务的重启跟踪），隧道 loop 不在时顺手拉起。两个任务都 `MultipleInstances=IgnoreNew` 且开了 `StartWhenAvailable`（睡醒/开机后补跑）。看门狗日志 `autostart\watchdog.log`（>1MB 轮转）
+  - 监控输出从 2026-12-09 起也写 `data\monitor.log`（stderr，每次启动轮转到 `.log.1`，stdout 在 `.log.out`）——A 机之前没有日志，2026-12-09 12:45 那次退出查不到原因
   - **已有任务不会自己变**：pull 之后要重新跑一次 `autostart\install.cmd`（会弹 UAC），`-SwitchNow` 会顺手把旧 exe 停掉、用新动作拉起
   - **设备名 / 端口 / DSN 都在仓库根 `.env` 里**（`launch-18081.ps1` 只传 `-env-file`），改完要重启任务才生效
   - 2026-11-27 21:20 由 `autostart\install.ps1` / `install.cmd` 安装，同时把 Startup 里的 `ClashProcMonitor.vbs`、`ClashTrafficMonitor.vbs`、`Clash Verge.lnk` 移到了 `autostart\backup-20261127-212013\`——**Startup 里只留隧道用的 `ClashProcMonitorTunnel.vbs`，别再放监控的 vbs，会和任务抢 18081**
   - 同一套还有 `ClashVergeAutostart`；旧版 18888 的 `ClashTrafficMonitorAutostart` 和它的项目目录 `D:\me\docs\traffic-monitor` 已于 2026-11-30 删除（别再找它）
   - 任务的 principal 是 `CJQ-LAPTOP\Lenovo`（XML 里存 SID）：2026-12-01 用提权的 `Register-ScheduledTask -Force` 把动作改到仓库路径；用 `Set-ScheduledTask` / COM 改动作仍会报「账户名与安全标识间无任何映射」，别走那条路
-- 日志：任务和 `launch-18081.ps1` 都不重定向输出，**没有日志文件**（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的，`data\` 下也没有 monitor.log）。脚本支持 `-LogFile <路径>`（B 机在用），A 机任务没传这个参数
-  - 看状态：`curl 127.0.0.1:18081/api/health`；看任务：`Get-ScheduledTaskInfo ClashProcMonitorAutostart`
+- 日志：2026-12-09 起任务给 `launch-18081.ps1` 传了 `-LogFile "data\monitor.log"`，exe 的 stderr 进 `data\monitor.log`（每次启动轮转到 `monitor.log.1`），stdout 在 `monitor.log.out`（`run.out.log` / `run.err.log` 是 2026-11-27 手动前台跑留下的旧文件）
+  - 看状态：`curl 127.0.0.1:18081/api/health`；看任务：`Get-ScheduledTaskInfo ClashProcMonitorAutostart`；看门狗：`Get-Content autostart\watchdog.log -Tail 20`
 - 重启：`Stop-ScheduledTask ClashProcMonitorAutostart` → 按 18081 找 PID `Stop-Process` → `Start-ScheduledTask ClashProcMonitorAutostart`
   - `launch-18081.ps1` 启动前会从 `.env` 的 `CPM_MYSQL_DSN` 解析隧道端口（A=13360、B=3306）再等最多 120s（隧道是 Startup 拉起的，任务只延迟 20s，不等就会 Ping 失败直接退出）
   - 本机 3306 和 13306 都被别的进程占着，所以隧道端口用 **13360**
@@ -212,6 +214,7 @@ B 机 `prepend`（2026-11-30 从 A 同步了前 7 条，两份规则文件里一
 - 端口 8080 / 18080 在 A 机被别的进程占着；**18888 空着但别用**（那是旧版第三方面板的端口，2026-11-30 已下线，测试统一用 **18081**）
 - **改 `-device` 不会迁移历史**：库里旧行仍挂在旧名字下，面板会多出一台设备，需要 `UPDATE traffic_minute SET device=<新名> WHERE device=<旧名>` 回填；要避免主键冲突就先确认新名字下没有行
 - **改名后下拉里仍出现旧设备名**（2026-11-30 踩过）：一是仓库根 `.env` 的 `CPM_DEVICE` 没改（改完还要重启任务），二是库里残留旧名字的行。两者都要处理，处理完 `SELECT DISTINCT device` 应该只剩真实设备
+- **监控进程白天自己退出后不会自动回来**（2026-12-09 踩过）：`clash-proc-monitor` 大约 12:45 退出（当时隧道一直在听，没有睡眠/重启事件；A 机当时**没有日志**，原因查不到），而任务只有登录触发、`RestartCount=3` 在启动阶段就用完了，于是一直空到 16:36 手动 `Start-ScheduledTask`。现在靠「工作站解锁时」触发器 + 每 5 分钟的 `ClashProcMonitorWatchdog` 兜底；再遇到类似情况先看 `data\monitor.log` 和 `autostart\watchdog.log`。
 - **隧道不要重复拉起**（2026-12-01 踩过）：Startup 的 `ClashProcMonitorTunnel.vbs` / 手动测试多起一次，会留下多个 `ssh -L 13360`，Windows 允许两个 socket 绑同一端口，流量随机落到其中一个。`Get-NetTCPConnection -LocalPort 13360 -State Listen` 应该只有 **1 个** OwningProcess；多了就先杀所有 `mysql-tunnel.ps1` 的 powershell 循环，再杀残留 ssh，最后只从一个 vbs 拉起。
 - **Store 版 pwsh 起不来时**（2026-12-08）：报错形如 `failed to spawn C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.EXE: OS Error -1073283067`（`0xC0070005` = ACCESS_DENIED），常见于 Store 在后台更新/修复包的时候。表现为：用 pwsh 的任务和工具全部启动失败，但 inbox `powershell.exe` 正常。自启链路已经不用 pwsh，诊断时直接用 `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`；别用 `Get-Command pwsh` 的结果去判断「有没有 PowerShell」。
 - **重注册计划任务前先停任务**：任务在跑时提权 `Register-ScheduledTask -Force` 可能一直卡住（`install.ps1 -SwitchNow` 踩过，日志停在注册前一行）。先 `Stop-ScheduledTask` + 杀 `clash-proc-monitor`，再注册；卡住的提权 `powershell.exe` 要手动结束
