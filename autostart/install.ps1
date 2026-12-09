@@ -1,6 +1,9 @@
 # Installs logon-triggered scheduled tasks for:
 #   1. Clash Verge            (proxy; the old Startup-folder shortcut was slow after boot)
-#   2. clash-proc-monitor     (dashboard on 127.0.0.1:18081)
+#   2. clash-proc-monitor     (dashboard on 127.0.0.1:18081), with an extra
+#                             "on workstation unlock" trigger (sleep/resume)
+#   3. clash-proc-monitor watchdog: every 5 minutes, if the dashboard is down and
+#                             the tunnel is up, restart it through task #2
 # and removes the matching items from the Startup folder (backed up first).
 #
 # (The third-party traffic-monitor on 127.0.0.1:18888 was retired on 2026-11-30;
@@ -72,7 +75,7 @@ Log "user=$user startup=$startup"
 
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-  -DontStopOnIdleEnd -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+  -DontStopOnIdleEnd -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 try { $settings.ExecutionTimeLimit = 'PT0S' } catch { Log "WARN could not clear ExecutionTimeLimit: $($_.Exception.Message)" }
 
 function New-LogonTrigger([int]$delaySec) {
@@ -82,22 +85,50 @@ function New-LogonTrigger([int]$delaySec) {
   return $t
 }
 
-function Install-Task([string]$name, [string]$desc, $action, [int]$delaySec) {
-  Log ("registering {0} (delay {1}s) ..." -f $name, $delaySec)
-  Register-ScheduledTask -TaskName $name -Description $desc -Trigger (New-LogonTrigger $delaySec) `
+# Fires when the session is unlocked (after sleep/resume or Ctrl+Alt+Del).
+# Without this, a monitor that died at 12:45 stays dead until the next logon:
+# the logon trigger has already fired and the 3x restart-on-failure is long gone
+# (2026-12-09 incident: data gap 12:45 -> 16:36).
+function New-UnlockTrigger {
+  $cls = Get-CimClass -ClassName MSFT_TaskSessionStateChangeTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+  $t = New-CimInstance -CimClass $cls -ClientOnly -Property @{
+    Enabled     = $true
+    StateChange = 8   # TASK_SESSION_UNLOCK
+    UserId      = $user
+  }
+  return $t
+}
+
+function New-WatchdogTrigger {
+  # Every 5 minutes starting a minute after registration. StartWhenAvailable
+  # makes a slot missed during sleep/shutdown run as soon as possible.
+  return New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) `
+    -RepetitionInterval (New-TimeSpan -Minutes 5) `
+    -RepetitionDuration (New-TimeSpan -Days 3650)
+}
+
+function Install-Task([string]$name, [string]$desc, $action, [int]$delaySec, [object[]]$extraTriggers = @()) {
+  Log ("registering {0} (delay {1}s, extraTriggers {2}) ..." -f $name, $delaySec, $extraTriggers.Count)
+  $triggers = @(New-LogonTrigger $delaySec) + $extraTriggers
+  Register-ScheduledTask -TaskName $name -Description $desc -Trigger $triggers `
     -Action $action -Principal $principal -Settings $settings -Force | Out-Null
   $t = Get-ScheduledTask -TaskName $name
-  Log ("task {0}: state={1} delay={2} runAs={3} cmd={4}" -f $t.TaskName, $t.State, $t.Triggers[0].Delay, $t.Principal.UserId, $t.Actions[0].Execute)
+  Log ("task {0}: state={1} triggers={2} runAs={3} cmd={4}" -f $t.TaskName, $t.State, $t.Triggers.Count, $t.Principal.UserId, $t.Actions[0].Execute)
 }
 
 $psExe = $shellExe
 Log "shell=$psExe"
+# -LogFile: A machine had no monitor log, so the 2026-12-09 12:45 exit left no
+# trace. Rotated per start into data\monitor.log(.1) + .log.out.
 $mon18081 = New-ScheduledTaskAction -Execute $psExe `
-  -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f (Join-Path $root 'launch-18081.ps1')) -WorkingDirectory $root
+  -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -LogFile "data\monitor.log"' -f (Join-Path $root 'launch-18081.ps1')) -WorkingDirectory $root
 $verge = New-ScheduledTaskAction -Execute 'C:\Program Files\Clash Verge\clash-verge.exe' -WorkingDirectory 'C:\Program Files\Clash Verge'
+$watchdog = New-ScheduledTaskAction -Execute $psExe `
+  -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f (Join-Path $root 'watchdog-18081.ps1')) -WorkingDirectory $root
 
 Install-Task 'ClashVergeAutostart'        'Clash Verge at logon (5s delay)'                 $verge    5
-Install-Task 'ClashProcMonitorAutostart'  'clash-proc-monitor dashboard 127.0.0.1:18081'    $mon18081 20
+Install-Task 'ClashProcMonitorAutostart'  'clash-proc-monitor dashboard 127.0.0.1:18081'    $mon18081 20 @(New-UnlockTrigger)
+Install-Task 'ClashProcMonitorWatchdog'   'restart the dashboard if it died (5 min)'        $watchdog 60 @(New-WatchdogTrigger)
 
 # ---- retire the old Startup-folder launchers --------------------------------
 
@@ -137,6 +168,11 @@ if ($SwitchNow) {
   }
   $i = Get-ScheduledTaskInfo -TaskName 'ClashProcMonitorAutostart'
   Log ("ClashProcMonitorAutostart: lastResult={0} lastRun={1}" -f $i.LastTaskResult, $i.LastRunTime)
+
+  Log '--SwitchNow: running the watchdog once as a smoke test'
+  Start-ScheduledTask -TaskName 'ClashProcMonitorWatchdog'
+  Start-Sleep -Seconds 3
+  Log ("watchdog state={0}" -f (Get-ScheduledTask -TaskName 'ClashProcMonitorWatchdog').State)
 }
 
 Log 'done'
