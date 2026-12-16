@@ -246,9 +246,9 @@ git tag v0.1.0 && git push origin v0.1.0
 pwsh -NoProfile -File traffic\clash-traffic.ps1 -Report      # 或双击 traffic\report.cmd
 ```
 
-由计划任务 `ClashTrafficSnapshot`（每日 12:00 + 登录）+ 启动项 `ClashTrafficSnapshot.vbs` 拉起。
-**任务与启动项还指着旧路径** `D:\me\docs\clash-traffic`（那里只剩转发脚本，提权后才能改指向），
-细节和提权命令见 `traffic/README.md` 末尾。
+由计划任务 `ClashTrafficSnapshot`（每日 12:00 + 登录）+ 启动项 `ClashTrafficSnapshot.vbs` 拉起，
+两者都已指向 `traffic\clash-traffic.ps1`（原 `D:\me\docs\clash-traffic` 已于 12-16 删除）。
+已知问题见 `traffic/README.md`：**任务没跑 ≠ 任务失败**，账本断档不会体现在 `LastTaskResult` 里。
 
 ## License
 

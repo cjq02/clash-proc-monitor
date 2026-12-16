@@ -2,8 +2,9 @@
 
 记录 Clash Verge 各订阅的累计流量，用来看「每天/每月涨了多少」，并对比本机网卡累计流量，判断流量到底是被本机还是别的设备消耗的。
 
-搭建时间：2026-11-24（OpenCode 会话中完成），2026-11-27 迁到 `D:\me\docs\clash-traffic`，**2026-12-16 迁进本仓 `clash-proc-monitor\traffic\`**（那不属于 docs；
-`D:\me\docs\clash-traffic` 现在只剩转发脚本，见文末）。
+搭建时间：2026-11-24（OpenCode 会话中完成），2026-11-27 迁到 `D:\me\docs\clash-traffic`，
+**2026-12-16 迁进本仓 `clash-proc-monitor\traffic\`**（它不是文档，是每天跑的任务 + 账本，不该待在 docs；
+旧的 `D:\me\docs\clash-traffic` 已删除，任务和启动项都已改指向这里）。
 
 > 和主仓 `/api/quota` 的关系：配额（used/total/remaining/live、按设备拆）那边已经能查，是**实时值**；
 > 这里独有的是**历史序列**（每天一行，能算增量）和本机物理网卡 / Mihomo TUN 计数器。
@@ -138,19 +139,46 @@ Import-Csv D:\me\git\clash-proc-monitor\traffic\traffic-v3.csv |
 
 要真正报警，得在脚本里加「距上一行超过 36 小时 → 非 0 退出」，这样任务的 `LastTaskResult` 才会难看。
 
-## 旧路径（2026-12-16 起）
+### 6. 两条触发器会同时跑，CSV 没有锁（2026-12-16 实测）
 
-计划任务 `ClashTrafficSnapshot` 和启动项 `ClashTrafficSnapshot.vbs` 仍指向
-`D:\me\docs\clash-traffic\clash-traffic.ps1`（普通用户改任务指向会被拒绝，需要管理员）。
-那个目录里现在只有一个转发脚本 + 一个转发版 `report.cmd`，调用后跳到本目录。
+任务和启动项**都在登录时**触发，脚本又没有互斥，所以两路会并发写同一个 CSV。
+12-16 19:02 手动验证时撞上了：两路各写一对行，时间戳在文件里是**交错**的
 
-提权后改成新路径、删掉转发目录：
+```
+19:02:56 trojanflare / 19:02:58 xsus
+19:02:45 trojanflare /                    ; 第二路开始得早，第二行却晚 30 秒
+19:03:15 xsus
+```
+
+后果是「同一天两行几乎重复」和**行序不是时间序**——`-Report` 内部会 `Sort-Object timestamp`，
+所以报表不受影响；按行顺序读 CSV 的脚本会看到回退。
+
+哪天要治：登录那条留着（`ClashTrafficSnapshot.vbs`），把任务的**登录触发器去掉**只留每日 12:00，
+或者在脚本开头加一个 `New-Item` 独占锁（同一份 CSV 只能一个进程写）。**现在不改**，先记着。
+
+## 旧路径已清空（2026-12-16）
+
+迁移当天先留过一个转发脚本，因为计划任务指着旧路径而普通用户改不动它。
+12-16 19:02 已提权改完并删除旧目录，两处触发器现在都直接指向本目录：
+
+| 触发器 | 现指向 |
+|---|---|
+| 计划任务 `ClashTrafficSnapshot`（每日 12:00 + 登录） | `-File "D:\me\git\clash-proc-monitor\traffic\clash-traffic.ps1"` |
+| 启动项 `ClashTrafficSnapshot.vbs` | 同上 |
+
+`D:\me\docs\clash-traffic` 已删除，**不要**再把脚本放回 `docs`。
+
+验证（两条路都实测过，各写一对行）：
 
 ```powershell
-# 管理员 PowerShell
-$t = Get-ScheduledTask -TaskName ClashTrafficSnapshot
+Start-ScheduledTask -TaskName ClashTrafficSnapshot      # LastTaskResult 应为 0
+(Import-Csv .\traffic-v3.csv).Count                      # 应 +2
+```
+
+`Set-ScheduledTask` 用的就是这条（需要**管理员**，普通用户会被拒绝）：
+
+```powershell
 $a = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\Microsoft\WindowsApps\pwsh.exe" `
   -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\git\clash-proc-monitor\traffic\clash-traffic.ps1"'
 Set-ScheduledTask -TaskName ClashTrafficSnapshot -Action $a
-# 启动项的 vbs 里有同样的路径，改完再把 D:\me\docs\clash-traffic 整个删掉
 ```
