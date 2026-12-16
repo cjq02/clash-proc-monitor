@@ -236,6 +236,20 @@ git tag v0.1.0 && git push origin v0.1.0
 - 每轮轮询之间的字节会漏计（连接在两次轮询之间关闭时），长连接基本无损耗
 - 只统计**走代理**的连接，DIRECT 的流量不在 mihomo 的 `/connections` 里
 
+## traffic/（订阅流量账本，2026-12-16 从 `D:\me\docs` 迁入）
+
+`traffic/` 是同一件事的**历史侧**：每天一条快照记各订阅的累计用量 + 本机物理网卡 / Mihomo TUN 计数器，
+`traffic-v3.csv` 就是账本。看「现在用了多少、还剩多少」用上面的 `/api/quota`（实时）；
+看「这两天涨了多少、是不是本机吃的」用这里的 CSV（有历史，能算增量）。
+
+```powershell
+pwsh -NoProfile -File traffic\clash-traffic.ps1 -Report      # 或双击 traffic\report.cmd
+```
+
+由计划任务 `ClashTrafficSnapshot`（每日 12:00 + 登录）+ 启动项 `ClashTrafficSnapshot.vbs` 拉起。
+**任务与启动项还指着旧路径** `D:\me\docs\clash-traffic`（那里只剩转发脚本，提权后才能改指向），
+细节和提权命令见 `traffic/README.md` 末尾。
+
 ## License
 
 MIT
