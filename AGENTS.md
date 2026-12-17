@@ -101,9 +101,20 @@ curl.exe "http://127.0.0.1:18081/api/aggregate?start=$([DateTimeOffset]::UtcNow.
 
 期望看到形如 `{"label":"msedge.exe", ...}` 的结果；如果全是 `unknown`，说明 mihomo 的 `find-process-mode` 没开。
 
+## 改完代码后的顺序（2026-12-17 定）
+
+**固定顺序：先拉代码 → 再提交代码 → 最后重启服务。不要先重启再提交。**
+
+1. `git pull --ff-only`（先同步远端；被拒/分叉就停下报告，不 merge / rebase / force push）。
+2. 验证/构建：`gofmt -l .`、`go vet ./...`；改 `web/index.html` 必须重新编译。
+3. `git add` 相关文件 → `git commit` → `git push origin main`。
+4. **最后再重启服务**：本机执行
+   `powershell -NoProfile -ExecutionPolicy Bypass -File autostart\restart-panel.ps1`
+   （会停旧进程、按 `-H=windowsgui` 重编译并通过计划任务 `clash-proc-monitor` / `ClashProcMonitorAutostart` 拉起并等 18081 监听）；只改文档等不影响运行时可跳过。
+
 ## 提交约定（2026-11-27）
 
-两台机器共用这个 GitHub 仓库，**改完直接提交并推送，不用等用户确认**：
+两台机器共用这个 GitHub 仓库，**按上面顺序先 pull、再直接提交并推送，不用等用户确认**：
 
 1. `git status` 扫一眼，确认没混进 `data/`、`*.log`、`*.exe`、密码 txt（`.gitignore` 已挡，但还是看一眼）
 2. `git add` 相关文件 → `git commit` → `git push origin main`
