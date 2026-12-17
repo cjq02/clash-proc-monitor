@@ -174,7 +174,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - `.env` 丢了的话程序会**静默退回 JSONL**（`storage: jsonl`），所以 `launch-18081.ps1` 里保留了 `CPM_MYSQL_DSN` 守卫，宁可让任务失败重试
   - `launch-18081.ps1` 从 DSN 里解析隧道端口再等 120s（B=3306、A=13360），不用为两台机器各写一份
   - MySQL 一挂 exe 会直接 exit 1，看 `data\monitor.log` 末尾的 `mysql: invalid connection` 就是隧道没起来
-  - 依赖顺序：`ssh-tunnels` 和 `clash-proc-monitor` 都在登录时触发、没延迟，监控可能比隧道先起来；任务失败会自动重启 3 次（间隔 1 分钟），一般第二轮就好。连续几天不对就查 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log`
+  - 依赖顺序：`ssh-tunnels` 和 `clash-proc-monitor` 都在登录时触发、没延迟，监控可能比隧道先起来；`launch-18081.ps1` 会连续确认隧道端口并快速重试（120s 内最多 3 次），不依赖任务的重启；另有 `ClashProcMonitorWatchdog` 每 5 分钟兜底（B 机只检查 `ssh-tunnels` 维护的 3306 隧道，不拉 `mysql-tunnel.ps1`，重启走 `clash-proc-monitor` 任务）。连续几天不对就查 `%LOCALAPPDATA%\ssh-tunnels\tunnel.log` 和 `autostart\watchdog.log`
 - mihomo secret 就是字面量 `set-your-secret`（A 机那 64 位 secret 在本机是 401），写在环境文件 `.env` 的 `MIHOMO_SECRET`
 - 改了 `.env` 要重启任务才生效；确认生效看日志首行 `env: loaded N vars from ...`
 - Clash Verge 侧改动：`verge.yaml` 的 `enable_external_controller: true`、`profiles/Merge.yaml` 加 `find-process-mode: always`；两者的 `.bak_autostart_setup` 备份留在原目录
