@@ -70,9 +70,12 @@ if (-not $tunnelUp) {
     Where-Object { $_.CommandLine -and $_.CommandLine -match 'mysql-tunnel\.ps1' }
   if (-not $loops) {
     L 'tunnel loop missing, starting mysql-tunnel.ps1 hidden'
-    Start-Process -FilePath $ps51 -WindowStyle Hidden -ArgumentList @(
-      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File',
-      (Join-Path $root 'autostart\mysql-tunnel.ps1')
+    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $vbs = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\run-hidden.vbs'
+    Start-Process -FilePath $wscript -WindowStyle Hidden -ArgumentList @(
+      '//B', '//Nologo', $vbs, $ps51,
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+      (Join-Path (Split-Path -Parent $PSScriptRoot) 'autostart\mysql-tunnel.ps1')
     )
   } else {
     L 'tunnel loop alive but port not listening, retry next run'

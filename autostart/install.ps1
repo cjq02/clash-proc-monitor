@@ -21,7 +21,9 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $logPath = Join-Path $root 'install.log'
 
-# Autostart always uses the inbox powershell.exe (5.1). Decision 2026-12-08:
+# Scheduled task actions launch through wscript.exe + scripts\run-hidden.vbs so
+# Task Scheduler never flashes a console window in the interactive session; the
+# wrapped interpreter is always inbox powershell.exe (5.1). Decision 2026-12-08:
 #   - the Microsoft Store build of pwsh is an MSIX app: it cannot run elevated
 #     (ACCESS_DENIED / 0xC0070005) and its -WindowStyle Hidden is unreliable,
 #     which left an empty console window at logon (2026-12-08 incident);
@@ -33,6 +35,15 @@ function Resolve-ShellExe {
   return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
 }
 $shellExe = Resolve-ShellExe
+$wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+$repoRoot = Split-Path -Parent $root
+$hiddenVbs = Join-Path $repoRoot 'scripts\run-hidden.vbs'
+if (-not (Test-Path -LiteralPath $hiddenVbs)) { throw ("missing hidden launcher: " + $hiddenVbs) }
+
+function New-HiddenAction([string]$psArgs, [string]$workDir) {
+  return New-ScheduledTaskAction -Execute $wscriptExe `
+    -Argument ('//B //Nologo "{0}" "{1}" {2}' -f $hiddenVbs, $shellExe, $psArgs) -WorkingDirectory $workDir
+}
 
 function Log([string]$msg) {
   $line = '{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
@@ -120,11 +131,9 @@ $psExe = $shellExe
 Log "shell=$psExe"
 # -LogFile: A machine had no monitor log, so the 2026-12-09 12:45 exit left no
 # trace. Rotated per start into data\monitor.log(.1) + .log.out.
-$mon18081 = New-ScheduledTaskAction -Execute $psExe `
-  -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -LogFile "data\monitor.log"' -f (Join-Path $root 'launch-18081.ps1')) -WorkingDirectory $root
+$mon18081 = New-HiddenAction ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogFile "data\monitor.log"' -f (Join-Path $root 'launch-18081.ps1')) $root
 $verge = New-ScheduledTaskAction -Execute 'C:\Program Files\Clash Verge\clash-verge.exe' -WorkingDirectory 'C:\Program Files\Clash Verge'
-$watchdog = New-ScheduledTaskAction -Execute $psExe `
-  -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f (Join-Path $root 'watchdog-18081.ps1')) -WorkingDirectory $root
+$watchdog = New-HiddenAction ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $root 'watchdog-18081.ps1')) $root
 
 Install-Task 'ClashVergeAutostart'        'Clash Verge at logon (5s delay)'                 $verge    5
 Install-Task 'ClashProcMonitorAutostart'  'clash-proc-monitor dashboard 127.0.0.1:18081'    $mon18081 20 @(New-UnlockTrigger)

@@ -148,8 +148,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 - 仓库 / 二进制：`D:\me\git\clash-proc-monitor\clash-proc-monitor.exe`
 - 设备名 `CJQ-LAPTOP`：机器原名 `LAPTOP-CJQ`，2026-11-27 改名。`-device` 不在 exe 里，在仓库根 `.env` 的 `CPM_DEVICE`，改名后必须手动同步并重启任务
-- 自启：计划任务 `ClashProcMonitorAutostart`（用户 `Lenovo`，登录后延迟 20s），动作是
-  `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\me\git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`
+- 自启：计划任务 `ClashProcMonitorAutostart`（用户 `Lenovo`，登录后延迟 20s），动作走 `wscript.exe //B //Nologo scripts\run-hidden.vbs powershell.exe -NoProfile -ExecutionPolicy Bypass -File "...\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`（**不要直接 Execute `powershell.exe`**：`-WindowStyle Hidden` 在 Task Scheduler 交互会话里仍会闪 PowerShell 窗）
   - **2026-12-08 决定：自启固定用 inbox `powershell.exe` 5.1**（`autostart\install.ps1` 的 `Resolve-ShellExe` 直接返回 5.1，隧道 VBS 同）。原因：Store 版 pwsh 是 MSIX 应用，**不能提权**（`ACCESS_DENIED` / `failed to spawn ... pwsh.EXE: OS Error -1073283067` = `0xC0070005`），而且它的 `-WindowStyle Hidden` 不可靠，登录后会留一个**空的 pwsh 窗口**，用户关掉它监控就没起来（2026-12-08 事故）。也**不切 MSI 版**：启动器只需要「等隧道 + `Start-Process` + 重连」，5.1 足够；脚本保持 ASCII-only、只用 5.1 支持的语法。以后要换 MSI 再改这里并重跑 `install.cmd`
   - **2026-12-09 加两层兜底**：`ClashProcMonitorAutostart` 除登录触发外再加「**工作站解锁时**」触发器（`MSFT_TaskSessionStateChangeTrigger`，`StateChange=8`）；另有 **`ClashProcMonitorWatchdog`** 任务每 5 分钟跑 `autostart\watchdog-18081.ps1`——健康检查失败且隧道在听时通过 `Stop/Start-ScheduledTask` 重启监控（不直接拉 exe，保留任务的重启跟踪），隧道 loop 不在时顺手拉起。两个任务都 `MultipleInstances=IgnoreNew` 且开了 `StartWhenAvailable`（睡醒/开机后补跑）。看门狗日志 `autostart\watchdog.log`（>1MB 轮转）
   - 监控输出从 2026-12-09 起也写 `data\monitor.log`（stderr，每次启动轮转到 `.log.1`，stdout 在 `.log.out`）——A 机之前没有日志，2026-12-09 12:45 那次退出查不到原因
@@ -172,8 +171,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 - **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo.md`；2026-12-02 00:36 已全部完成（配置改名并搬到仓库根、重编译、重启任务、四项验收通过）。**
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动器把 exe 的 **stderr** 重定向进去，Go 的 `log` 全走 stderr；**每次启动轮转**，上一轮在 `monitor.log.1`；stdout 另有 `monitor.log.out`）
-- 自启：计划任务 `clash-proc-monitor`，**登录时**触发，动作是
-  `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\Me\Git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`，失败自动重启 3 次
+- 自启：计划任务 `clash-proc-monitor`，**登录时**触发，动作走 `wscript.exe //B //Nologo "D:\Me\Git\clash-proc-monitor\scripts\run-hidden.vbs" "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "D:\Me\Git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`（**任务动作不要直接 Execute `powershell.exe`**，Task Scheduler 交互会话会闪窗），失败自动重启 3 次
   - 2026-12-02 起和 A 机共用 `autostart\launch-18081.ps1`，**不再用 `cmd /c start-monitor.cmd`，任务不再有可见的 cmd 窗口**（GUI 子系统 exe + `-WindowStyle Hidden` 的 powershell.exe，进程树是 powershell → exe，没有 cmd）。2026-12-08 起解释器固定 inbox 5.1，和 A 机一致；B 机同样要重跑一次 `autostart\install.cmd` 才能改过来
   - 查状态：`Get-ScheduledTask clash-proc-monitor | Select State`；手动跑：`Start-ScheduledTask clash-proc-monitor`
   - 重注册前先 `Stop-ScheduledTask` + `Get-Process clash-proc-monitor | Stop-Process`（端口 18081 会冲突）
