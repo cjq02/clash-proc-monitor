@@ -15,3 +15,6 @@
 # autostart runtime artifacts
 /autostart/backup-*/
 /autostart/*.bak-*
+
+# daily subscription traffic snapshots (runtime data, tracked files are archives only)
+/traffic/traffic-v3.csv
