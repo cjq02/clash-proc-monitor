@@ -39,40 +39,64 @@ if (-not $dsnMatch) {
 $dsn = $dsnMatch.Matches[0].Groups[1].Value.Trim()
 if ($dsn -match 'tcp\([^()]*:(\d+)\)') { $tunnelPort = [int]$Matches[1] } else { $tunnelPort = 3306 }
 
-# The monitor task fires shortly after logon, the tunnel may still be connecting.
-# Wait up to 2 minutes for the local tunnel port before starting, otherwise the
-# exe logs.Fatalf on the initial DB ping and the task restarts it in a loop.
-$deadline = (Get-Date).AddSeconds(120)
-$ready = $false
-while ((Get-Date) -lt $deadline) {
+function Test-TunnelPort {
   $c = [System.Net.Sockets.TcpClient]::new()
   try {
-    if ($c.ConnectAsync('127.0.0.1', $tunnelPort).Wait(500) -and $c.Connected) { $c.Close(); $ready = $true; break }
-  } catch { }
-  $c.Dispose()
-  Start-Sleep -Seconds 2
-}
-if (-not $ready) { throw "tunnel 127.0.0.1:$tunnelPort not listening after 120s" }
-
-Set-Location $work
-# GUI-subsystem exe: PowerShell does not wait for it when called directly.
-# Start-Process -Wait keeps this script (and the scheduled task) alive until
-# the monitor exits, so the task's restart-on-failure still works.
-# With -LogFile, stderr goes to that file (the Go log package writes there) and
-# stdout to "<file>.out"; both are live but truncate per start, so the previous
-# run is rotated to "*.1". No cmd.exe is involved: its redirection needs nested
-# quoting that Start-Process mangles, and a hidden cmd window is not worth it.
-if ($LogFile) {
-  $logPath = if ([IO.Path]::IsPathRooted($LogFile)) { $LogFile } else { Join-Path $work $LogFile }
-  $outPath = "$logPath.out"
-  $logDir = Split-Path -Parent $logPath
-  if ($logDir) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
-  foreach ($f in @($logPath, $outPath)) {
-    if (Test-Path -LiteralPath $f) { Move-Item -LiteralPath $f -Destination "$f.1" -Force }
+    if ($c.ConnectAsync('127.0.0.1', $tunnelPort).Wait(500) -and $c.Connected) { return $true }
+    return $false
+  } catch {
+    return $false
+  } finally {
+    $c.Dispose()
   }
-  $p = Start-Process -FilePath $exe -ArgumentList @('-env-file', $envFile) -WorkingDirectory $work -Wait -PassThru `
-    -RedirectStandardOutput $outPath -RedirectStandardError $logPath
-} else {
-  $p = Start-Process -FilePath $exe -ArgumentList @('-env-file', $envFile) -WorkingDirectory $work -Wait -PassThru
 }
-exit $p.ExitCode
+
+# The monitor task fires shortly after logon, the tunnel may still be connecting
+# and can briefly accept a connection before dropping it. Wait up to 2 minutes
+# for the local tunnel port, and if the exe exits quickly (initial DB ping hit a
+# dying tunnel), wait for the tunnel again and retry instead of staying down.
+$deadline = (Get-Date).AddSeconds(120)
+$attempt = 0
+Set-Location $work
+while ($true) {
+  $ready = $false
+  while ((Get-Date) -lt $deadline) {
+    if (Test-TunnelPort) {
+      Start-Sleep -Seconds 2
+      if (Test-TunnelPort) { $ready = $true; break }
+    } else {
+      Start-Sleep -Seconds 2
+    }
+  }
+  if (-not $ready) { throw "tunnel 127.0.0.1:$tunnelPort not listening after 120s" }
+
+  $attempt++
+  $startedAt = Get-Date
+  # GUI-subsystem exe: PowerShell does not wait for it when called directly.
+  # Start-Process -Wait keeps this script (and the scheduled task) alive until
+  # the monitor exits, so the task's restart-on-failure still works.
+  # With -LogFile, stderr goes to that file (the Go log package writes there) and
+  # stdout to "<file>.out"; both are live but truncate per start, so the previous
+  # run is rotated to "*.1". No cmd.exe is involved: its redirection needs nested
+  # quoting that Start-Process mangles, and a hidden cmd window is not worth it.
+  if ($LogFile) {
+    $logPath = if ([IO.Path]::IsPathRooted($LogFile)) { $LogFile } else { Join-Path $work $LogFile }
+    $outPath = "$logPath.out"
+    $logDir = Split-Path -Parent $logPath
+    if ($logDir) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    foreach ($f in @($logPath, $outPath)) {
+      if (Test-Path -LiteralPath $f) { Move-Item -LiteralPath $f -Destination "$f.1" -Force }
+    }
+    $p = Start-Process -FilePath $exe -ArgumentList @('-env-file', $envFile) -WorkingDirectory $work -Wait -PassThru `
+      -RedirectStandardOutput $outPath -RedirectStandardError $logPath
+  } else {
+    $p = Start-Process -FilePath $exe -ArgumentList @('-env-file', $envFile) -WorkingDirectory $work -Wait -PassThru
+  }
+  if ($p.ExitCode -eq 0) { exit 0 }
+  $lived = ((Get-Date) - $startedAt).TotalSeconds
+  if ($attempt -ge 3 -or $lived -gt 30 -or (Get-Date) -ge $deadline) {
+    exit $p.ExitCode
+  }
+  # Exited quickly: the tunnel was probably still flapping. Wait and retry.
+  Start-Sleep -Seconds 3
+}

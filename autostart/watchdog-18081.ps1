@@ -44,10 +44,28 @@ if ($m -and ($m.Matches[0].Groups[1].Value -match 'tcp\([^()]*:(\d+)\)')) { $por
 
 if (Test-Health) { exit 0 }
 
+# Task name differs per host: CJQ-LAPTOP uses ClashProcMonitorAutostart,
+# CJQ-HOME uses clash-proc-monitor. Pick whichever exists.
+$taskName = $null
+foreach ($candidate in @('ClashProcMonitorAutostart', 'clash-proc-monitor')) {
+  if (Get-ScheduledTask -TaskName $candidate -ErrorAction SilentlyContinue) { $taskName = $candidate; break }
+}
+if (-not $taskName) {
+  L 'autostart task not found (ClashProcMonitorAutostart / clash-proc-monitor)'
+  exit 0
+}
+$homeTask = ($taskName -eq 'clash-proc-monitor')
+
 $tunnelUp = Test-Port $port
 L "unhealthy: health=false tunnel=$port($tunnelUp)"
 
 if (-not $tunnelUp) {
+  if ($homeTask) {
+    # CJQ-HOME: port 3306 belongs to opencode-go-analysis ssh-tunnels task,
+    # not the laptop's mysql-tunnel.ps1 loop; do not start a duplicate tunnel.
+    L 'tunnel loop is managed by ssh-tunnels on this host, retry next run'
+    exit 0
+  }
   $loops = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine -match 'mysql-tunnel\.ps1' }
   if (-not $loops) {
@@ -63,20 +81,20 @@ if (-not $tunnelUp) {
 }
 
 # Do not fight with a launcher that is still starting the exe.
-$task = Get-ScheduledTask -TaskName 'ClashProcMonitorAutostart' -ErrorAction SilentlyContinue
+$task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($task -and $task.State -eq 'Running') {
-  $info = Get-ScheduledTaskInfo -TaskName 'ClashProcMonitorAutostart' -ErrorAction SilentlyContinue
+  $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
   if ($info -and $info.LastRunTime -and ((Get-Date) - $info.LastRunTime).TotalSeconds -lt 90) {
     L 'autostart task still starting (<90s), retry next run'
     exit 0
   }
 }
 
-L 'restarting monitor through ClashProcMonitorAutostart'
-Stop-ScheduledTask -TaskName 'ClashProcMonitorAutostart' -ErrorAction SilentlyContinue
+L ('restarting monitor through ' + $taskName)
+Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 Get-Process clash-proc-monitor -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 500
-Start-ScheduledTask -TaskName 'ClashProcMonitorAutostart'
+Start-ScheduledTask -TaskName $taskName
 Start-Sleep -Seconds 8
 L ('restart sent, health=' + (Test-Health))
