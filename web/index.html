@@ -292,6 +292,7 @@
       <span class="ctl-label">时间范围</span>
       <div class="seg">
         <button data-r="1h">1 小时</button>
+        <button data-r="24h">24 小时</button>
         <button data-r="today">今天</button>
         <button data-r="week">本周</button>
         <button data-r="month" class="on">本月</button>
@@ -404,7 +405,7 @@
 <script>
 const DIM_NAMES = { proc: '进程', host: '域名', rule: '规则', chain: '节点', ip: 'IP', day: '日期', week: '周', month: '月份' };
 // 时间范围预设：订阅按月重置，所以以「本月 / 上月 / 今天」这类日历区间为主
-const RANGE_LABELS = { '1h': '1 小时', today: '今天', week: '本周', month: '本月', lastmonth: '上月', '30d': '30 天' };
+const RANGE_LABELS = { '1h': '1 小时', '24h': '24 小时', today: '今天', week: '本周', month: '本月', lastmonth: '上月', '30d': '30 天' };
 const DAY_MS = 86400000;
 let rangeKey = 'month';     // 默认看本订阅周期
 let picked = 'proc';        // 维度：进程/域名/规则/节点/IP/按天/按周/按月
@@ -438,6 +439,7 @@ function range() {
   const d = new Date(now);
   switch (rangeKey) {
     case '1h': return { start: now - 3600e3, end: now };
+    case '24h': return { start: now - DAY_MS, end: now };
     case 'week': return { start: startOfWeek(now), end: now };
     case 'month':
       return { start: curQuota && curQuota.start ? curQuota.start * 1000 : new Date(d.getFullYear(), d.getMonth(), 1).getTime(), end: now };
@@ -459,9 +461,9 @@ function readState() {
   if (p.has('r') && RANGE_LABELS[p.get('r')]) {
     rangeKey = p.get('r');
   } else if (p.has('h')) {
-    // 兼容老链接：h=1/6 → 1 小时，24 → 今天，其余 → 30 天
+    // 兼容老链接：h=1/6 → 1 小时，24 → 24 小时，其余 → 30 天
     const h = +p.get('h');
-    rangeKey = h <= 6 ? '1h' : h === 24 ? 'today' : '30d';
+    rangeKey = h <= 6 ? '1h' : h === 24 ? '24h' : '30d';
   }
   if (p.has('dim') && DIM_NAMES[p.get('dim')]) picked = p.get('dim');
   if (p.has('noproxy')) excludeDirect = p.get('noproxy') !== '0';
@@ -762,9 +764,9 @@ function renderQuota() {
 }
 
 // ---- 柱状图 ----
-// 每个预设对应的柱子粒度（秒）：1 小时看分钟，今天 10 分钟，本周 1 小时，本月 4 小时。
+// 每个预设对应的柱子粒度（秒）：1 小时看分钟，24 小时 30 分钟，今天 10 分钟，本周 1 小时，本月 4 小时。
 // 这样每种范围的柱子都在 200 根以内，柱宽够看得清；后端还会按“最多 1200 根”再兜底放大。
-const CHART_STEP = { '1h': 60, today: 600, week: 3600, month: 14400, lastmonth: 14400, '30d': 14400 };const STEP_NAMES = {
+const CHART_STEP = { '1h': 60, '24h': 1800, today: 600, week: 3600, month: 14400, lastmonth: 14400, '30d': 14400 };const STEP_NAMES = {
   60: '1 分钟', 120: '2 分钟', 300: '5 分钟', 600: '10 分钟', 900: '15 分钟', 1200: '20 分钟',
   1800: '30 分钟', 3600: '1 小时', 7200: '2 小时', 14400: '4 小时', 21600: '6 小时',
   43200: '12 小时', 86400: '1 天'
