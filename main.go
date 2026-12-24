@@ -719,9 +719,10 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED)
 		FROM traffic_all WHERE ` + cond + ` GROUP BY b, l ORDER BY b`
+	// 占位符顺序：CTE 里的 WHERE 条件 → SELECT 的 from, step → 主查询的 WHERE 条件。
 	qargs := make([]any, 0, 2+2*len(args))
-	qargs = append(qargs, from, step)
 	qargs = append(qargs, args...)
+	qargs = append(qargs, from, step)
 	qargs = append(qargs, args...)
 	rows, err := m.db.Query(q, qargs...)
 	if err != nil {
