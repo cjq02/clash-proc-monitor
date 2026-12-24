@@ -16,26 +16,25 @@ func TestAggregateWeighted(t *testing.T) {
 		{Minute: 60, Chain: "节点-倍率:0.5", Up: 100, Down: 100},
 		{Minute: 60, Chain: "DIRECT", Up: 10, Down: 10},
 	}
-	byChain := func(items []aggItem) map[string]int64 {
-		out := map[string]int64{}
+	byChain := func(items []aggItem) (weighted, raw map[string]int64) {
+		weighted, raw = map[string]int64{}, map[string]int64{}
 		for _, it := range items {
-			out[it.Label] = it.Total
+			weighted[it.Label] = it.Total
+			raw[it.Label] = it.RawTotal
 		}
-		return out
+		return
 	}
 
-	raw := byChain(aggregate(rows, "chain", nil, false))
+	weighted, raw := byChain(aggregate(rows, "chain", nil))
 	if raw["节点-倍率:2"] != 300 || raw["节点-倍率:0.5"] != 200 || raw["DIRECT"] != 20 {
 		t.Fatalf("raw totals wrong: %v", raw)
 	}
-
-	weighted := byChain(aggregate(rows, "chain", nil, true))
 	if weighted["节点-倍率:2"] != 600 || weighted["节点-倍率:0.5"] != 100 || weighted["DIRECT"] != 20 {
 		t.Fatalf("weighted totals wrong: %v", weighted)
 	}
 
-	if up, down := sumRows(rows, true); up != 260 || down != 460 {
-		t.Fatalf("sumRows weighted = %d/%d, want 260/460", up, down)
+	if up, down, rawUp, rawDown := sumRows(rows); up != 260 || down != 460 || rawUp != 210 || rawDown != 310 {
+		t.Fatalf("sumRows = %d/%d raw %d/%d, want 260/460 raw 210/310", up, down, rawUp, rawDown)
 	}
 }
 
@@ -46,7 +45,7 @@ func TestAggregateHostProcs(t *testing.T) {
 		{Host: "a.example.com", Proc: "", Up: 1, Down: 2},
 		{Host: "b.example.com", Proc: "curl.exe", Up: 5, Down: 5},
 	}
-	items := aggregate(rows, "host", nil, false)
+	items := aggregate(rows, "host", nil)
 	byHost := map[string][]string{}
 	for _, it := range items {
 		byHost[it.Label] = it.Procs
@@ -60,7 +59,7 @@ func TestAggregateHostProcs(t *testing.T) {
 		t.Fatalf("procs for b.example.com = %v", got)
 	}
 	// 进程维度反过来带域名列表：msedge 30 + (empty) 3 > curl 10
-	procs := aggregate(rows, "proc", nil, false)
+	procs := aggregate(rows, "proc", nil)
 	byProc := map[string][]string{}
 	for _, it := range procs {
 		byProc[it.Label] = it.Hosts
@@ -184,32 +183,29 @@ func TestFoldSeries(t *testing.T) {
 		{Minute: from + 240, Chain: "节点-倍率:1", Up: 1, Down: 2},
 		{Minute: from + 3600, Chain: "节点-倍率:1", Up: 9, Down: 9}, // 落在桶外，丢弃
 	}
-	pts := foldSeries(rows, nil, false, false, from, 120, 3, "")
+	pts := foldSeries(rows, nil, false, from, 120, 3, "")
 	if len(pts) != 3 {
 		t.Fatalf("点数 = %d, want 3", len(pts))
 	}
 	if pts[0].TS != from || pts[1].TS != from+120 || pts[2].TS != from+240 {
 		t.Errorf("时间戳不对: %+v", pts)
 	}
-	// 桶 0：代理 100/200，桶 1：直连 10/20（直连不算 proxy），桶 2：代理 1/2
-	if pts[0].Up != 100 || pts[0].ProxyUp != 100 || pts[1].Up != 10 || pts[1].ProxyUp != 0 || pts[2].Up != 1 {
+	// 桶 0：倍率 2 → 折算 200/400、原始 100/200；桶 1：直连 10/20（直连不算 proxy）；
+	// 桶 2：倍率 1 → 1/2。
+	if pts[0].Up != 200 || pts[0].Down != 400 || pts[0].RawUp != 100 || pts[0].RawDown != 200 ||
+		pts[0].ProxyUp != 200 || pts[1].Up != 10 || pts[1].RawUp != 10 || pts[1].ProxyUp != 0 ||
+		pts[2].Up != 1 || pts[2].RawUp != 1 {
 		t.Errorf("分桶结果不对: %+v", pts)
 	}
 
 	// 仅代理：直连那个桶应该变空
-	only := foldSeries(rows, nil, true, false, from, 120, 3, "")
+	only := foldSeries(rows, nil, true, from, 120, 3, "")
 	if only[1].Up != 0 {
 		t.Errorf("exclude_direct 没生效: %+v", only[1])
 	}
 
-	// 倍率折算：桶 0 的 100/200 乘 2
-	weighted := foldSeries(rows, nil, false, true, from, 120, 3, "")
-	if weighted[0].Up != 200 || weighted[0].Down != 400 {
-		t.Errorf("倍率没乘上: %+v", weighted[0])
-	}
-
 	// 过滤器：只看 DIRECT
-	filtered := foldSeries(rows, []filter{{Dim: "chain", Vals: []string{"DIRECT"}}}, false, false, from, 120, 3, "")
+	filtered := foldSeries(rows, []filter{{Dim: "chain", Vals: []string{"DIRECT"}}}, false, from, 120, 3, "")
 	if filtered[0].Up != 0 || filtered[1].Up != 10 {
 		t.Errorf("过滤没生效: %+v", filtered)
 	}
@@ -226,7 +222,7 @@ func TestFoldSeriesSegs(t *testing.T) {
 		}
 		rows = append(rows, row{Minute: from, Proc: fmt.Sprintf("p%02d", i), Up: up})
 	}
-	pts := foldSeries(rows, nil, false, false, from, 60, 1, "proc")
+	pts := foldSeries(rows, nil, false, from, 60, 1, "proc")
 	if len(pts) != 1 {
 		t.Fatalf("点数 = %d, want 1", len(pts))
 	}
@@ -255,7 +251,7 @@ func TestFoldSeriesSegs(t *testing.T) {
 	}
 
 	// 不分段时不能带 segs
-	if plain := foldSeries(rows, nil, false, false, from, 60, 1, ""); len(plain[0].Segs) != 0 {
+	if plain := foldSeries(rows, nil, false, from, 60, 1, ""); len(plain[0].Segs) != 0 {
 		t.Errorf("dim 为空却下发了 %d 段", len(plain[0].Segs))
 	}
 }

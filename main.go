@@ -564,7 +564,7 @@ func buildWhere(from, to int64, filters []filter, excludeDirect bool) (string, [
 	return strings.Join(where, " AND "), args
 }
 
-func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted bool, from, to int64, limit int) ([]aggItem, int64, int64, bool, error) {
+func (m *mysqlStore) query(dim string, filters []filter, excludeDirect bool, from, to int64, limit int) ([]aggItem, int64, int64, int64, int64, bool, error) {
 	col, ok := columnOf[dim]
 	if isBucket(dim) {
 		col = bucketExpr(dim)
@@ -572,53 +572,56 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 		col = "host"
 	}
 	cond, args := buildWhere(from, to, filters, excludeDirect)
-	w := "1"
-	if weighted {
-		w = multExpr
-	}
+	w := multExpr
 
 	if limit <= 0 {
 		limit = 200
 	}
-	// 一条 SQL 同时算出分组和全窗口总量：窗口函数作用在 GROUP BY 之后、
-	// ORDER BY / LIMIT 之前，所以总量覆盖全部标签而不只是前 limit 行。
-	q := fmt.Sprintf(`SELECT %s AS label, CAST(ROUND(SUM(up * %s)) AS SIGNED) AS u,
-		CAST(ROUND(SUM(down * %s)) AS SIGNED) AS d, SUM(minutes) AS m,
+	// 一条 SQL 同时算出分组、全窗口总量和两者各自的折算 / 原始两套数：
+	// 窗口函数作用在 GROUP BY 之后、ORDER BY / LIMIT 之前，总量覆盖全部标签。
+	q := fmt.Sprintf(`SELECT %s AS label,
+		CAST(ROUND(SUM(up * %s)) AS SIGNED) AS u, CAST(ROUND(SUM(down * %s)) AS SIGNED) AS d,
+		CAST(ROUND(SUM(up)) AS SIGNED) AS ru, CAST(ROUND(SUM(down)) AS SIGNED) AS rd,
+		SUM(minutes) AS m,
 		CAST(ROUND(COALESCE(SUM(SUM(up * %s)) OVER (),0)) AS SIGNED) AS tu,
-		CAST(ROUND(COALESCE(SUM(SUM(down * %s)) OVER (),0)) AS SIGNED) AS td
+		CAST(ROUND(COALESCE(SUM(SUM(down * %s)) OVER (),0)) AS SIGNED) AS td,
+		CAST(ROUND(COALESCE(SUM(SUM(up)) OVER (),0)) AS SIGNED) AS tru,
+		CAST(ROUND(COALESCE(SUM(SUM(down)) OVER (),0)) AS SIGNED) AS trd
 		FROM traffic_all WHERE %s GROUP BY label ORDER BY (SUM(up * %s)+SUM(down * %s)) DESC LIMIT %d`,
 		col, w, w, w, w, cond, w, w, limit)
 	rows, err := m.db.Query(q, args...)
 	if err != nil {
-		return nil, 0, 0, false, err
+		return nil, 0, 0, 0, 0, false, err
 	}
 	defer rows.Close()
 
-	var up, down int64
+	var up, down, rawUp, rawDown int64
 	items := make([]aggItem, 0, limit)
 	for rows.Next() {
 		var label sql.NullString
-		var u, d, m, tu, td sql.NullInt64
-		if err := rows.Scan(&label, &u, &d, &m, &tu, &td); err != nil {
-			return nil, 0, 0, false, err
+		var u, d, ru, rd, m, tu, td, tru, trd sql.NullInt64
+		if err := rows.Scan(&label, &u, &d, &ru, &rd, &m, &tu, &td, &tru, &trd); err != nil {
+			return nil, 0, 0, 0, 0, false, err
 		}
-		up, down = tu.Int64, td.Int64
+		up, down, rawUp, rawDown = tu.Int64, td.Int64, tru.Int64, trd.Int64
 		l := label.String
 		if l == "" {
 			l = "(empty)"
 		}
 		items = append(items, aggItem{
 			Label: l, Upload: u.Int64, Download: d.Int64,
-			Total: u.Int64 + d.Int64, Minutes: int(m.Int64),
+			Total: u.Int64 + d.Int64,
+			RawUpload: ru.Int64, RawDownload: rd.Int64, RawTotal: ru.Int64 + rd.Int64,
+			Minutes: int(m.Int64),
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, 0, false, err
+		return nil, 0, 0, 0, 0, false, err
 	}
-	// 域名 → 进程、进程 → 域名的关联列表，给面板的附加列用。
+	// 域名 → 进程、进程 → 域名的关联列表，给面板的附加列用（按折算流量降序）。
 	related, err := m.relatedNames(dim, cond, args, w)
 	if err != nil {
-		return nil, 0, 0, false, err
+		return nil, 0, 0, 0, 0, false, err
 	}
 	for i := range items {
 		if dim == "host" {
@@ -627,7 +630,7 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 			items[i].Hosts = related[items[i].Label]
 		}
 	}
-	return items, up, down, false, nil
+	return items, up, down, rawUp, rawDown, false, nil
 }
 
 // relatedNames 为 dim=host 取每个域名对应的进程、为 dim=proc 取每个进程对应的域名，
@@ -663,14 +666,11 @@ func (m *mysqlStore) relatedNames(dim, cond string, args []any, w string) (map[s
 	return out, rows.Err()
 }
 
-// series 按 step 秒把分钟行折叠成柱子；代理和直连分开返回，前端分两层堆叠。
+// series 按 step 秒把分钟行折叠成柱子，同时算折算值和原始值两套数。
 // dim 非空时额外按该维度值把每根柱子切成若干段（占比），前端按段上色。
-func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from, to, step int64, n int, dim string) ([]seriesPoint, error) {
+func (m *mysqlStore) series(filters []filter, excludeDirect bool, from, to, step int64, n int, dim string) ([]seriesPoint, error) {
 	cond, args := buildWhere(from, to, filters, excludeDirect)
-	w := "1"
-	if weighted {
-		w = multExpr
-	}
+	w := multExpr
 	pts := make([]seriesPoint, n)
 	for i := range pts {
 		pts[i].TS = from + int64(i)*step
@@ -679,10 +679,12 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 	col := seriesDimCol(dim)
 	if col == "" {
 		q := `SELECT (ts - ?) DIV ? AS b,
+		CAST(ROUND(COALESCE(SUM(up * ` + w + `),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(down * ` + w + `),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(up),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(down),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
-		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED),
-		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN up ELSE 0 END),0)) AS SIGNED),
-		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN down ELSE 0 END),0)) AS SIGNED)
+		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED)
 		FROM traffic_all WHERE ` + cond + ` GROUP BY b ORDER BY b`
 		rows, err := m.db.Query(q, append([]any{from, step}, args...)...)
 		if err != nil {
@@ -690,20 +692,21 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var b, pu, pd, du, dd int64
-			if err := rows.Scan(&b, &pu, &pd, &du, &dd); err != nil {
+			var b, u, d, ru, rd, pu, pd int64
+			if err := rows.Scan(&b, &u, &d, &ru, &rd, &pu, &pd); err != nil {
 				return nil, err
 			}
 			if b < 0 || int(b) >= n {
 				continue
 			}
+			pts[b].Up, pts[b].Down = u, d
+			pts[b].RawUp, pts[b].RawDown = ru, rd
 			pts[b].ProxyUp, pts[b].ProxyDown = pu, pd
-			pts[b].Up, pts[b].Down = pu+du, pd+dd
 		}
 		return pts, rows.Err()
 	}
 
-	// CTE 先取整个窗口里流量最大的 maxSeriesSegs 个维度值，再在一条 SQL 里
+	// CTE 先取整个窗口里折算流量最大的 maxSeriesSegs 个维度值，再在一条 SQL 里
 	// 按时间桶 × 维度值分段；其余折进 seriesOtherSeg（IP 这类维度有上千个值）。
 	label := `CASE WHEN COALESCE(` + col + `,'') = '' THEN '(empty)'
 		WHEN ` + col + ` IN (SELECT l FROM tops) THEN ` + col + `
@@ -716,6 +719,8 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 	SELECT (ts - ?) DIV ? AS b, ` + label + ` AS l,
 		CAST(ROUND(COALESCE(SUM(up * ` + w + `),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(down * ` + w + `),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(up),0)) AS SIGNED),
+		CAST(ROUND(COALESCE(SUM(down),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED)
 		FROM traffic_all WHERE ` + cond + ` GROUP BY b, l ORDER BY b`
@@ -731,9 +736,9 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 	defer rows.Close()
 
 	for rows.Next() {
-		var b, u, d, pu, pd int64
+		var b, u, d, ru, rd, pu, pd int64
 		var l sql.NullString
-		if err := rows.Scan(&b, &l, &u, &d, &pu, &pd); err != nil {
+		if err := rows.Scan(&b, &l, &u, &d, &ru, &rd, &pu, &pd); err != nil {
 			return nil, err
 		}
 		if b < 0 || int(b) >= n {
@@ -745,8 +750,9 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 		}
 		p := &pts[b]
 		p.Up, p.Down = p.Up+u, p.Down+d
+		p.RawUp, p.RawDown = p.RawUp+ru, p.RawDown+rd
 		p.ProxyUp, p.ProxyDown = p.ProxyUp+pu, p.ProxyDown+pd
-		p.Segs = append(p.Segs, seriesSeg{Label: name, Up: u, Down: d})
+		p.Segs = append(p.Segs, seriesSeg{Label: name, Up: u, Down: d, RawUp: ru, RawDown: rd})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -759,14 +765,18 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 
 // ---- aggregation over rows (JSONL / memory path) ----
 
+// upstream fields 是主口径（按节点倍率折算），raw_* 是未折算的原始流量。
 type aggItem struct {
-	Label    string   `json:"label"`
-	Upload   int64    `json:"upload"`
-	Download int64    `json:"download"`
-	Total    int64    `json:"total"`
-	Minutes  int      `json:"minutes"`
-	Procs    []string `json:"procs,omitempty"` // 仅 dim=host：该域名对应的进程，按流量降序
-	Hosts    []string `json:"hosts,omitempty"` // 仅 dim=proc：该进程对应的域名，按流量降序
+	Label       string   `json:"label"`
+	Upload      int64    `json:"upload"`
+	Download    int64    `json:"download"`
+	Total       int64    `json:"total"`
+	RawUpload   int64    `json:"raw_upload"`
+	RawDownload int64    `json:"raw_download"`
+	RawTotal    int64    `json:"raw_total"`
+	Minutes     int      `json:"minutes"`
+	Procs       []string `json:"procs,omitempty"` // 仅 dim=host：该域名对应的进程，按流量降序
+	Hosts       []string `json:"hosts,omitempty"` // 仅 dim=proc：该进程对应的域名，按流量降序
 }
 
 func labelOf(r row, dim string) string {
@@ -832,7 +842,7 @@ func sortedNames(m map[string]int64) []string {
 	return out
 }
 
-func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggItem {
+func aggregate(rows []row, dim string, filters []filter) []aggItem {
 	acc := make(map[string]*aggItem)
 	minutes := make(map[string]map[int64]struct{})
 	// 域名维度带进程列表，进程维度带域名列表，其它维度不带。
@@ -845,10 +855,8 @@ func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggIte
 			continue
 		}
 		up, down := r.Up, r.Down
-		if weighted {
-			if m := multiplierOf(r.Chain); m != 1 {
-				up, down = int64(float64(up)*m), int64(float64(down)*m)
-			}
+		if m := multiplierOf(r.Chain); m != 1 {
+			up, down = int64(float64(up)*m), int64(float64(down)*m)
 		}
 		label := labelOf(r, dim)
 		it := acc[label]
@@ -859,6 +867,8 @@ func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggIte
 		}
 		it.Upload += up
 		it.Download += down
+		it.RawUpload += r.Up
+		it.RawDownload += r.Down
 		minutes[label][r.Minute] = struct{}{}
 		if related != nil {
 			v := r.Proc
@@ -877,6 +887,7 @@ func aggregate(rows []row, dim string, filters []filter, weighted bool) []aggIte
 	out := make([]aggItem, 0, len(acc))
 	for label, it := range acc {
 		it.Total = it.Upload + it.Download
+		it.RawTotal = it.RawUpload + it.RawDownload
 		it.Minutes = len(minutes[label])
 		if related != nil {
 			names := sortedNames(related[label])
@@ -903,17 +914,18 @@ func dropDirect(rows []row) []row {
 	return out
 }
 
-func sumRows(rows []row, weighted bool) (up, down int64) {
+// sumRows 返回两套总量：折算后的 up/down 和未折算的 rawUp/rawDown。
+func sumRows(rows []row) (up, down, rawUp, rawDown int64) {
 	for _, r := range rows {
-		if weighted {
-			if m := multiplierOf(r.Chain); m != 1 {
-				up += int64(float64(r.Up) * m)
-				down += int64(float64(r.Down) * m)
-				continue
-			}
+		wUp, wDown := r.Up, r.Down
+		if m := multiplierOf(r.Chain); m != 1 {
+			wUp = int64(float64(wUp) * m)
+			wDown = int64(float64(wDown) * m)
 		}
-		up += r.Up
-		down += r.Down
+		up += wUp
+		down += wDown
+		rawUp += r.Up
+		rawDown += r.Down
 	}
 	return
 }
@@ -921,20 +933,24 @@ func sumRows(rows []row, weighted bool) (up, down int64) {
 // ---- 时间序列（面板的柱状图） ----
 
 // seriesSeg 是一根柱子里某个维度值（进程 / 域名 / 规则 / 节点 / IP）的流量。
-// 只用于面板按占比堆叠上色，柱子的总高度仍然是 Up+Down。
+// 只用于面板按占比堆叠上色，柱子的总高度仍然是 Up+Down（折算值）；Raw* 是原始值。
 type seriesSeg struct {
-	Label string `json:"label"`
-	Up    int64  `json:"up"`
-	Down  int64  `json:"down"`
+	Label   string `json:"label"`
+	Up      int64  `json:"up"`
+	Down    int64  `json:"down"`
+	RawUp   int64  `json:"raw_up"`
+	RawDown int64  `json:"raw_down"`
 }
 
-// seriesPoint 是一根柱子：TS 是桶起点（秒），Up/Down 含直连，
-// ProxyUp/ProxyDown 只算走代理的部分（额度只算这个口径）；
+// seriesPoint 是一根柱子：TS 是桶起点（秒），Up/Down 是折算后的流量（含直连），
+// RawUp/RawDown 是未折算的原始流量，ProxyUp/ProxyDown 只算走代理的部分（折算值）；
 // Segs 是 dim 维度的分段，dim 为空时不下发。
 type seriesPoint struct {
 	TS        int64       `json:"t"`
 	Up        int64       `json:"up"`
 	Down      int64       `json:"down"`
+	RawUp     int64       `json:"raw_up"`
+	RawDown   int64       `json:"raw_down"`
 	ProxyUp   int64       `json:"proxy_up"`
 	ProxyDown int64       `json:"proxy_down"`
 	Segs      []seriesSeg `json:"segs,omitempty"`
@@ -990,7 +1006,7 @@ func seriesStep(step, from, to int64) int64 {
 // foldSeries 把分钟行折叠成固定长度的柱子序列；from 必须是 step 的整数倍
 // （handler 里先对齐过），这样和 MySQL 的 (ts - from) DIV step 完全一致。
 // dim 非空时按该维度值分段，段的取舍规则和 MySQL 的 tops CTE 保持一致。
-func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from, step int64, n int, dim string) []seriesPoint {
+func foldSeries(rows []row, filters []filter, excludeDirect bool, from, step int64, n int, dim string) []seriesPoint {
 	pts := make([]seriesPoint, n)
 	if n <= 0 || step <= 0 {
 		return pts
@@ -1012,10 +1028,8 @@ func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from
 			continue
 		}
 		up, down := r.Up, r.Down
-		if weighted {
-			if m := multiplierOf(r.Chain); m != 1 {
-				up, down = int64(float64(up)*m), int64(float64(down)*m)
-			}
+		if m := multiplierOf(r.Chain); m != 1 {
+			up, down = int64(float64(up)*m), int64(float64(down)*m)
 		}
 		i := int((r.Minute - from) / step)
 		if i < 0 || i >= n {
@@ -1023,6 +1037,8 @@ func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from
 		}
 		pts[i].Up += up
 		pts[i].Down += down
+		pts[i].RawUp += r.Up
+		pts[i].RawDown += r.Down
 		if !direct {
 			pts[i].ProxyUp += up
 			pts[i].ProxyDown += down
@@ -1041,6 +1057,8 @@ func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from
 		}
 		s.Up += up
 		s.Down += down
+		s.RawUp += r.Up
+		s.RawDown += r.Down
 		totals[l] += up + down
 	}
 	if dim != "" {
@@ -1089,6 +1107,8 @@ func foldSegs(m map[string]*seriesSeg, keep map[string]bool) []seriesSeg {
 		}
 		other.Up += s.Up
 		other.Down += s.Down
+		other.RawUp += s.RawUp
+		other.RawDown += s.RawDown
 	}
 	if other.Up != 0 || other.Down != 0 {
 		other.Label = seriesOtherSeg
@@ -1712,40 +1732,42 @@ func main() {
 	}
 
 	// queryFn answers one aggregation request.
+	// up/down 是折算后的主口径，rawUp/rawDown 是未折算的原始流量。
 	type result struct {
-		items     []aggItem
-		up, down  int64
-		truncated bool
+		items              []aggItem
+		up, down           int64
+		rawUp, rawDown     int64
+		truncated          bool
 	}
-	queryFn := func(dim string, filters []filter, exclude, weighted bool, from, to int64, limit int) result {
+	queryFn := func(dim string, filters []filter, exclude bool, from, to int64, limit int) result {
 		if my != nil {
-			items, up, down, trunc, err := my.query(dim, filters, exclude, weighted, from, to, limit)
+			items, up, down, rawUp, rawDown, trunc, err := my.query(dim, filters, exclude, from, to, limit)
 			if err != nil {
 				log.Printf("query error: %v", err)
 				return result{}
 			}
-			return result{items, up, down, trunc}
+			return result{items: items, up: up, down: down, rawUp: rawUp, rawDown: rawDown, truncated: trunc}
 		}
 		rows, truncated := rowsFn(from, to)
 		if exclude {
 			rows = dropDirect(rows)
 		}
-		items := aggregate(rows, dim, filters, weighted)
+		items := aggregate(rows, dim, filters)
 		if limit > 0 && len(items) > limit {
 			items = items[:limit]
 		}
-		up, down := sumRows(rows, weighted)
-		return result{items, up, down, truncated}
+		up, down, rawUp, rawDown := sumRows(rows)
+		return result{items: items, up: up, down: down, rawUp: rawUp, rawDown: rawDown, truncated: truncated}
 	}
 
 	// seriesFn answers one /api/series request（柱状图的数据点）.
-	seriesFn := func(filters []filter, exclude, weighted bool, from, to, step int64, n int, dim string) ([]seriesPoint, bool, error) {
+	seriesFn := func(filters []filter, exclude bool, from, to, step int64, n int, dim string) ([]seriesPoint, bool, error) {
 		if my != nil {
-			pts, err := my.series(filters, exclude, weighted, from, to, step, n, dim)
+			pts, err := my.series(filters, exclude, from, to, step, n, dim)
 			return pts, false, err
 		}
 		rows, tr := rowsFn(from, to)
-		return foldSeries(rows, filters, exclude, weighted, from, step, n, dim), tr, nil
+		return foldSeries(rows, filters, exclude, from, step, n, dim), tr, nil
 	}
 
 	index, _ := webFS.ReadFile("web/index.html")
@@ -1811,13 +1833,13 @@ func main() {
 			}
 			// 用量只算代理流量（DIRECT 不消耗订阅），并按节点倍率折算；
 			// 跟随设备 / 订阅过滤，时间边界仍然只看月界
-			res := queryFn("sub", filters, true, true, from, end, 0)
+			res := queryFn("sub", filters, true, from, end, 0)
 			up, down = res.up, res.down
 		}
 		writeJSON(w, map[string]any{
 			"quota": quota, "used": up + down, "up": up, "down": down,
 			"start": from, "end": end, "prev_start": prev, "next_start": next,
-			"reset_tz": resetLoc.String(), "sub": qsub, "device": qdev, "weighted": true,
+			"reset_tz": resetLoc.String(), "sub": qsub, "device": qdev,
 			"sub_name": si.name, "sub_total": si.total, "sub_used": si.used(),
 			"sub_up": si.upload, "sub_down": si.download,
 			"sub_updated": si.updated, "sub_expire": si.expire, "sub_live": si.live,
@@ -1868,14 +1890,14 @@ func main() {
 		from, to := parseRange(q)
 		dim := dimOrDefault(q.Get("dimension"))
 		exclude := isTrue(q.Get("exclude_direct"))
-		weighted := isTrue(q.Get("weighted"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		filters := parseFilters(q)
-		res := queryFn(dim, filters, exclude, weighted, from, to, limit)
+		res := queryFn(dim, filters, exclude, from, to, limit)
 		writeJSON(w, map[string]any{
-			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude, "weighted": weighted,
+			"start": from, "end": to, "dimension": dim, "exclude_direct": exclude,
 			"filters": filters,
 			"upload":  res.up, "download": res.down, "total": res.up + res.down,
+			"raw_upload": res.rawUp, "raw_download": res.rawDown, "raw_total": res.rawUp + res.rawDown,
 			"truncated": res.truncated, "items": res.items,
 		})
 	})
@@ -1891,21 +1913,20 @@ func main() {
 		step := seriesStep(stepReq, from, to)
 		from = from / step * step // 对齐桶边界，和 SQL 里的 (ts - from) DIV step 一致
 		exclude := isTrue(q.Get("exclude_direct"))
-		weighted := isTrue(q.Get("weighted"))
 		dim := q.Get("dim")
 		if seriesDimCol(dim) == "" {
 			dim = ""
 		}
 		filters := parseFilters(q)
 		n := int((to-from)/step) + 1
-		pts, truncated, err := seriesFn(filters, exclude, weighted, from, to, step, n, dim)
+		pts, truncated, err := seriesFn(filters, exclude, from, to, step, n, dim)
 		if err != nil {
 			http.Error(w, "series: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "step": step, "buckets": n, "dim": dim,
-			"exclude_direct": exclude, "weighted": weighted,
+			"exclude_direct": exclude,
 			"truncated": truncated, "points": pts,
 		})
 	})
@@ -1917,14 +1938,14 @@ func main() {
 		value := q.Get("value")
 		secondary := dimOrDefault(q.Get("secondary"))
 		exclude := isTrue(q.Get("exclude_direct"))
-		weighted := isTrue(q.Get("weighted"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		filters := append(parseFilters(q), filter{Dim: primary, Vals: []string{value}})
-		res := queryFn(secondary, filters, exclude, weighted, from, to, limit)
+		res := queryFn(secondary, filters, exclude, from, to, limit)
 		writeJSON(w, map[string]any{
 			"start": from, "end": to, "primary": primary, "value": value,
-			"secondary": secondary, "exclude_direct": exclude, "weighted": weighted,
+			"secondary": secondary, "exclude_direct": exclude,
 			"upload": res.up, "download": res.down, "total": res.up + res.down,
+			"raw_upload": res.rawUp, "raw_download": res.rawDown, "raw_total": res.rawUp + res.rawDown,
 			"truncated": res.truncated, "items": res.items,
 		})
 	})
@@ -1936,22 +1957,24 @@ func main() {
 		primary := q.Get("primary")
 		value := q.Get("value")
 		exclude := isTrue(q.Get("exclude_direct"))
-		weighted := isTrue(q.Get("weighted"))
 		filters := parseFilters(q)
 		if primary != "" && value != "" {
 			filters = append(filters, filter{Dim: primary, Vals: []string{value}})
 		}
-		res := queryFn(dim, filters, exclude, weighted, from, to, 0)
+		res := queryFn(dim, filters, exclude, from, to, 0)
 
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="traffic-%s-%s.csv"`,
 			dim, time.Now().Format("20060102-1504")))
 		w.Write([]byte{0xEF, 0xBB, 0xBF})
 		cw := csv.NewWriter(w)
-		cw.Write([]string{"label", "upload_bytes", "download_bytes", "total_bytes", "minutes"})
+		cw.Write([]string{"label", "upload_bytes", "download_bytes", "total_bytes",
+			"raw_upload_bytes", "raw_download_bytes", "raw_total_bytes", "minutes"})
 		for _, it := range res.items {
 			cw.Write([]string{it.Label, strconv.FormatInt(it.Upload, 10), strconv.FormatInt(it.Download, 10),
-				strconv.FormatInt(it.Total, 10), strconv.Itoa(it.Minutes)})
+				strconv.FormatInt(it.Total, 10), strconv.FormatInt(it.RawUpload, 10),
+				strconv.FormatInt(it.RawDownload, 10), strconv.FormatInt(it.RawTotal, 10),
+				strconv.Itoa(it.Minutes)})
 		}
 		cw.Flush()
 	})
