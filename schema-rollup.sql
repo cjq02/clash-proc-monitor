@@ -1,8 +1,10 @@
 -- Two-level time rollup for clash-proc-monitor (MySQL 8.0+).
 -- Run once as a MySQL admin on the server that hosts clash_traffic.
 --
--- traffic_minute remains the authoritative minute-level source of truth (never
--- deleted). Closed buckets are folded into 10-minute and then 60-minute rows,
+-- traffic_minute is the authoritative minute-level source of truth; after
+-- rollup succeeds, the monitor deletes rows older than -prune-minute-days
+-- (default 7, 0 disables). All clients must use the traffic_all view first.
+-- Closed buckets are folded into 10-minute and then 60-minute rows,
 -- keeping ALL dimensions (device/sub/proc/host/rule/chain/ip) so every filter,
 -- dimension, multiplier, related-name and series query keeps identical semantics.
 -- The monitor process runs the incremental rollup every 2 minutes via
@@ -34,10 +36,7 @@ CREATE TABLE IF NOT EXISTS traffic_10m (
     UNHEX(SHA1(CONCAT_WS('|', ts, device, sub, proc, host, rule, chain, ip)))
   ) STORED,
   PRIMARY KEY (key_hash),
-  KEY idx_ts (ts),
-  KEY idx_ts_device (ts, device),
-  KEY idx_ts_sub (ts, sub),
-  KEY idx_ts_proc (ts, proc)
+  KEY idx_ts (ts)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS traffic_60m LIKE traffic_10m;

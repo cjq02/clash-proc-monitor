@@ -321,7 +321,8 @@ func (s *jsonlStore) read(from, to int64, limit int) ([]row, bool) {
 // ---- MySQL store ----
 
 type mysqlStore struct {
-	db *sql.DB
+	db        *sql.DB
+	pruneDays int // 已卷入汇总的分钟行保留天数；0 表示不清理
 }
 
 const (
@@ -422,13 +423,22 @@ func (m *mysqlStore) rollup(now time.Time) error {
 		ON DUPLICATE KEY UPDATE up=VALUES(up), down=VALUES(down), minutes=VALUES(minutes)`, from10, cut10); err != nil {
 		return err
 	}
-	_, err := m.db.Exec(`INSERT INTO traffic_60m (ts,device,sub,proc,host,rule,chain,ip,up,down,minutes)
+	if _, err := m.db.Exec(`INSERT INTO traffic_60m (ts,device,sub,proc,host,rule,chain,ip,up,down,minutes)
 		SELECT FLOOR(ts/3600)*3600, device, sub, proc, host, rule, chain, ip,
 		       SUM(up), SUM(down), SUM(minutes)
 		FROM traffic_10m WHERE ts >= ? AND ts < ?
 		GROUP BY FLOOR(ts/3600)*3600, device, sub, proc, host, rule, chain, ip
-		ON DUPLICATE KEY UPDATE up=VALUES(up), down=VALUES(down), minutes=VALUES(minutes)`, from60, cut60)
-	return err
+		ON DUPLICATE KEY UPDATE up=VALUES(up), down=VALUES(down), minutes=VALUES(minutes)`, from60, cut60); err != nil {
+		return err
+	}
+	// 汇总成功后才清理旧分钟行；保留 pruneDays 天原始明细做安全垫。
+	// 前提：所有客户端都已使用 traffic_all 视图（旧客户端只查 traffic_minute）。
+	if m.pruneDays > 0 && max10.Int64 > 0 {
+		keepFrom := cut10 - int64(m.pruneDays)*86400
+		_, err := m.db.Exec(`DELETE FROM traffic_minute WHERE ts < ?`, keepFrom)
+		return err
+	}
+	return nil
 }
 
 func (m *mysqlStore) rollupLoop() {
@@ -1575,6 +1585,7 @@ func main() {
 	subFile := flag.String("sub-file", "", "path to Clash Verge profiles.yaml to detect the active subscription")
 	subPoll := flag.Duration("sub-poll", 5*time.Minute, "how often to read live quota from the subscription URL (0 disables; falls back to profiles.yaml)")
 	dsn := flag.String("mysql-dsn", "", "MySQL DSN, e.g. user:pass@tcp(host:3306)/clash_traffic?parseTime=true")
+	pruneMinuteDays := flag.Int("prune-minute-days", 7, "keep this many days of raw minute rows after rollup (0 disables; all clients must use traffic_all view)")
 	quotaFlag := flag.String("quota", "", "monthly quota for the panel progress bar, e.g. 500GB / 1.5TB (binary units)")
 	resetTZ := flag.String("reset-tz", "local", "quota reset boundary timezone: local, UTC, or an IANA name like Asia/Shanghai")
 	rulesFile := flag.String("rules-file", "", "canonical direct-rule list (default: docs/direct-rules.yaml next to the exe; also CPM_RULES_FILE)")
@@ -1623,6 +1634,7 @@ func main() {
 			log.Fatalf("mysql: %v", err)
 		}
 		my = m
+		my.pruneDays = *pruneMinuteDays
 		if *flush == time.Minute {
 			*flush = 15 * time.Second
 		}
