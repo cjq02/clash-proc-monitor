@@ -25,6 +25,8 @@
 | `web/index.html` | 内嵌面板（`//go:embed`） |
 | `web/favicon.ico` | 内嵌图标，7 个尺寸（16/24/32/48/64/128/256，PNG 压缩条目），`/favicon.ico` 带 1 天缓存 |
 
+另有一个独立小工具 `tools/opencode-go-proxy/main.go`（同属根模块、零第三方依赖）：给 OpenCode 的 `muse-ember-1.1` 单独走代理的本机转发器，不参与主程序编译；详见 `docs/opencode-muse-ember-proxy.md`。
+
 ## 关键实现细节（改之前务必看）
 
 1. **增量计算**：`seen[id]` 存上次的 `upload/download`，本次减去上次；新连接从 0 起算。
@@ -170,7 +172,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 
 - **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo.md`；2026-12-02 00:36 已全部完成（配置改名并搬到仓库根、重编译、重启任务、四项验收通过）。**
 - **2026-12-24 直连规则同步完成**：两份规则扩展 `rlZcXK2ZXef7.yaml`（trojanflare）和 `rNSv2XkE5S4q.yaml`（xsus）都补齐了 `docs/direct-rules.yaml` 的剩余 5 条（`download.codebuddy.ai`、`openai.gallerycdn.vsassets.io`、`www.workbuddy.ai`、`w.hcaptcha.com`、`91.189.91.157:123`），`/api/rules` 的 `missing` 已空；重启 Clash Verge 后 5 条均进内核且在 `MATCH` 之前（#17–#21，MATCH #674）。注意本机 `DIRECT` 探测当时只有 `www.workbuddy.ai` 通（85ms），`download.codebuddy.ai` / `openai.gallerycdn.vsassets.io` 报 504、`w.hcaptcha.com` 报 503，且系统 DNS 被 mihomo fake-ip（`198.18.x.x`）接管，若后续发现 WorkBuddy / VS Code 更新变慢或失败，先按手册第 6 节回滚这几条
-- **2026-12-24 OpenCode `muse-ember-1.1` 单独走代理完成**：转发器 `%USERPROFILE%\.config\opencode\go-proxy\`（18082，Startup `OpenCodeGoProxy.vbs`）+ 两份 Clash 规则扩展最前面 16 条 `SRC-PORT,18083..18098,Proxy` + 插件 `%USERPROFILE%\.config\opencode\plugins\muse-proxy\index.js`（钩 `http.request` 与 `experimental.ws.handshake`）；A 机搭建步骤见 `docs/opencode-muse-ember-proxy.md`
+- **2026-12-24 OpenCode `muse-ember-1.1` 单独走代理完成**：转发器源码在仓库 `tools/opencode-go-proxy/main.go`，编译到 `%USERPROFILE%\.config\opencode\go-proxy\go-proxy.exe`（监听 18082，Startup `OpenCodeGoProxy.vbs`）+ 两份 Clash 规则扩展最前面 16 条 `SRC-PORT,18083..18098,Proxy` + 插件 `%USERPROFILE%\.config\opencode\plugins\muse-proxy\index.js`（钩 `http.request` 与 `experimental.ws.handshake`）；A 机搭建步骤见 `docs/opencode-muse-ember-proxy.md`
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动器把 exe 的 **stderr** 重定向进去，Go 的 `log` 全走 stderr；**每次启动轮转**，上一轮在 `monitor.log.1`；stdout 另有 `monitor.log.out`）
 - 自启：计划任务 `clash-proc-monitor`，**登录时**触发，动作走 `wscript.exe //B //Nologo "D:\Me\Git\clash-proc-monitor\scripts\run-hidden.vbs" "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "D:\Me\Git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`（**任务动作不要直接 Execute `powershell.exe`**，Task Scheduler 交互会话会闪窗），失败自动重启 3 次
@@ -196,7 +198,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 **完整操作手册（给 agent 的逐步命令 + 验证 + 回滚 + 踩坑）：`docs/clash-direct-rules.md`**。
 两机共用的**标准清单**在 `docs/direct-rules.yaml`；面板「直连规则」弹窗会拿它和本机实际配置做 diff（见上面面板状态一节），加规则时以清单为准、再按手册在目标机器上验证直连可达性。
 
-**例外：OpenCode 的 `muse-ember-1.1` 必须走海外代理**（Meta 地区限制，直连报 `RegionError`），其余模型仍直连 `opencode.ai`。B 机（CJQ-HOME）2026-12-24 已用「本机转发器 + Clash `SRC-PORT` 规则 + OpenCode 插件」实现，A 机照 `docs/opencode-muse-ember-proxy.md` 搭建（含完整源码、规则、插件、验收与回滚）；这套是**机器本地配置**，不写进 `docs/direct-rules.yaml` 标准清单，否则 A 机也会被强制代理。
+**例外：OpenCode 的 `muse-ember-1.1` 必须走海外代理**（Meta 地区限制，直连报 `RegionError`），其余模型仍直连 `opencode.ai`。B 机（CJQ-HOME）2026-12-24 已用「`tools/opencode-go-proxy` 本机转发器 + Clash `SRC-PORT` 规则 + OpenCode 插件」实现，A 机照 `docs/opencode-muse-ember-proxy.md` 搭建（源码随仓库、含规则/插件/验收与回滚）；Clash 规则与 OpenCode 配置是**机器本地配置**，不写进 `docs/direct-rules.yaml` 标准清单，否则 A 机也会被强制代理。
 
 A 机（CJQ-LAPTOP）当前对应关系：
 
