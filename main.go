@@ -567,33 +567,32 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 		w = multExpr
 	}
 
-	var up, down sql.NullInt64
-	row := m.db.QueryRow(fmt.Sprintf(`SELECT CAST(ROUND(COALESCE(SUM(up * %s),0)) AS SIGNED), CAST(ROUND(COALESCE(SUM(down * %s),0)) AS SIGNED)
-		FROM traffic_all WHERE %s`, w, w, cond), args...)
-	if err := row.Scan(&up, &down); err != nil {
-		return nil, 0, 0, false, err
-	}
-
 	if limit <= 0 {
 		limit = 200
 	}
+	// 一条 SQL 同时算出分组和全窗口总量：窗口函数作用在 GROUP BY 之后、
+	// ORDER BY / LIMIT 之前，所以总量覆盖全部标签而不只是前 limit 行。
 	q := fmt.Sprintf(`SELECT %s AS label, CAST(ROUND(SUM(up * %s)) AS SIGNED) AS u,
-		CAST(ROUND(SUM(down * %s)) AS SIGNED) AS d, SUM(minutes) AS m
+		CAST(ROUND(SUM(down * %s)) AS SIGNED) AS d, SUM(minutes) AS m,
+		CAST(ROUND(COALESCE(SUM(SUM(up * %s)) OVER (),0)) AS SIGNED) AS tu,
+		CAST(ROUND(COALESCE(SUM(SUM(down * %s)) OVER (),0)) AS SIGNED) AS td
 		FROM traffic_all WHERE %s GROUP BY label ORDER BY (SUM(up * %s)+SUM(down * %s)) DESC LIMIT %d`,
-		col, w, w, cond, w, w, limit)
+		col, w, w, w, w, cond, w, w, limit)
 	rows, err := m.db.Query(q, args...)
 	if err != nil {
 		return nil, 0, 0, false, err
 	}
 	defer rows.Close()
 
+	var up, down int64
 	items := make([]aggItem, 0, limit)
 	for rows.Next() {
 		var label sql.NullString
-		var u, d, m sql.NullInt64
-		if err := rows.Scan(&label, &u, &d, &m); err != nil {
+		var u, d, m, tu, td sql.NullInt64
+		if err := rows.Scan(&label, &u, &d, &m, &tu, &td); err != nil {
 			return nil, 0, 0, false, err
 		}
+		up, down = tu.Int64, td.Int64
 		l := label.String
 		if l == "" {
 			l = "(empty)"
@@ -618,7 +617,7 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 			items[i].Hosts = related[items[i].Label]
 		}
 	}
-	return items, up.Int64, down.Int64, false, nil
+	return items, up, down, false, nil
 }
 
 // relatedNames 为 dim=host 取每个域名对应的进程、为 dim=proc 取每个进程对应的域名，
@@ -694,29 +693,25 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 		return pts, rows.Err()
 	}
 
-	// 先取整个窗口里最大的几个维度值：IP 这类维度可能有上千个值，
-	// 全 GROUP BY 出来柱子就碎成渣了，剩下的在 SQL 里折成「其他」。
-	tops, err := m.seriesTops(col, w, cond, args)
-	if err != nil {
-		return nil, err
-	}
-	if len(tops) == 0 { // 窗口内没数据：连 IN () 都不用拼了
-		return pts, nil
-	}
+	// CTE 先取整个窗口里流量最大的 maxSeriesSegs 个维度值，再在一条 SQL 里
+	// 按时间桶 × 维度值分段；其余折进 seriesOtherSeg（IP 这类维度有上千个值）。
 	label := `CASE WHEN COALESCE(` + col + `,'') = '' THEN '(empty)'
-		WHEN ` + col + ` IN (` + strings.TrimSuffix(strings.Repeat("?,", len(tops)), ",") + `) THEN ` + col + `
+		WHEN ` + col + ` IN (SELECT l FROM tops) THEN ` + col + `
 		ELSE '' END`
-	q := `SELECT (ts - ?) DIV ? AS b, ` + label + ` AS l,
+	q := `WITH tops AS (
+		SELECT COALESCE(NULLIF(` + col + `,''),'(empty)') AS l,
+		       CAST(ROUND(COALESCE(SUM(up * ` + w + `) + SUM(down * ` + w + `),0)) AS SIGNED) AS t
+		FROM traffic_all WHERE ` + cond + ` GROUP BY l ORDER BY t DESC LIMIT ` + strconv.Itoa(maxSeriesSegs) + `
+	)
+	SELECT (ts - ?) DIV ? AS b, ` + label + ` AS l,
 		CAST(ROUND(COALESCE(SUM(up * ` + w + `),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(down * ` + w + `),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED)
 		FROM traffic_all WHERE ` + cond + ` GROUP BY b, l ORDER BY b`
-	qargs := make([]any, 0, 2+len(tops)+len(args))
+	qargs := make([]any, 0, 2+2*len(args))
 	qargs = append(qargs, from, step)
-	for _, t := range tops {
-		qargs = append(qargs, t)
-	}
+	qargs = append(qargs, args...)
 	qargs = append(qargs, args...)
 	rows, err := m.db.Query(q, qargs...)
 	if err != nil {
@@ -749,29 +744,6 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 		sortSegs(pts[i].Segs)
 	}
 	return pts, nil
-}
-
-// seriesTops 返回整个窗口里流量最大的 maxSeriesSegs 个维度值（空值记作 (empty)）。
-func (m *mysqlStore) seriesTops(col, w, cond string, args []any) ([]string, error) {
-	q := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'(empty)') AS l,
-		CAST(ROUND(COALESCE(SUM(up * %s) + SUM(down * %s),0)) AS SIGNED) AS t
-		FROM traffic_all WHERE %s GROUP BY l ORDER BY t DESC LIMIT %d`,
-		col, w, w, cond, maxSeriesSegs)
-	rows, err := m.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	tops := make([]string, 0, maxSeriesSegs)
-	for rows.Next() {
-		var l sql.NullString
-		var t int64
-		if err := rows.Scan(&l, &t); err != nil {
-			return nil, err
-		}
-		tops = append(tops, l.String)
-	}
-	return tops, rows.Err()
 }
 
 // ---- aggregation over rows (JSONL / memory path) ----
@@ -1006,7 +978,7 @@ func seriesStep(step, from, to int64) int64 {
 
 // foldSeries 把分钟行折叠成固定长度的柱子序列；from 必须是 step 的整数倍
 // （handler 里先对齐过），这样和 MySQL 的 (ts - from) DIV step 完全一致。
-// dim 非空时按该维度值分段，段的取舍规则和 MySQL 的 seriesTops 保持一致。
+// dim 非空时按该维度值分段，段的取舍规则和 MySQL 的 tops CTE 保持一致。
 func foldSeries(rows []row, filters []filter, excludeDirect, weighted bool, from, step int64, n int, dim string) []seriesPoint {
 	pts := make([]seriesPoint, n)
 	if n <= 0 || step <= 0 {
