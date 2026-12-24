@@ -324,6 +324,27 @@ type mysqlStore struct {
 	db *sql.DB
 }
 
+const (
+	// 两级汇总：粒度与 CHART_STEP 对齐，且保留全部维度（含 rule / ip / chain），
+	// 所有过滤、倍率、关联列和分段曲线与分钟表口径完全一致。
+	rollup10BucketSec = 600
+	rollup60BucketSec = 3600
+	// 近 2h10m 留在分钟表（1h 视图 step=60s 需要分钟粒度，多留一个桶做时钟缓冲）；
+	// 2h10m..48h 用 10m 桶（today=600s / 24h=1800s）；更早用 60m 桶。
+	// 7800 / 172800 都是各自桶长的整数倍，不会切碎桶。
+	rollup10HotSec = 7800
+	rollup60HotSec = 48 * 3600
+	rollupEvery    = 2 * time.Minute
+)
+
+func rollupCutoff10(now time.Time) int64 {
+	return now.Unix()/rollup10BucketSec*rollup10BucketSec - rollup10HotSec
+}
+
+func rollupCutoff60(now time.Time) int64 {
+	return now.Unix()/rollup60BucketSec*rollup60BucketSec - rollup60HotSec
+}
+
 func openMySQL(dsn string) (*mysqlStore, error) {
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -372,6 +393,51 @@ func (m *mysqlStore) write(rows []row) error {
 		}
 	}
 	return nil
+}
+
+// rollup folds closed buckets into 10m and then 60m rows. Source tables are
+// never deleted, so this stays idempotent and recoverable; each incremental
+// range starts one bucket before MAX(ts) to catch late flushes.
+func (m *mysqlStore) rollup(now time.Time) error {
+	cut10, cut60 := rollupCutoff10(now), rollupCutoff60(now)
+	var max10, max60 sql.NullInt64
+	if err := m.db.QueryRow(`SELECT COALESCE(MAX(ts), 0) FROM traffic_10m`).Scan(&max10); err != nil {
+		return err
+	}
+	if err := m.db.QueryRow(`SELECT COALESCE(MAX(ts), 0) FROM traffic_60m`).Scan(&max60); err != nil {
+		return err
+	}
+	from10, from60 := int64(0), int64(0)
+	if max10.Int64 > 0 {
+		from10 = max10.Int64 - rollup10BucketSec
+	}
+	if max60.Int64 > 0 {
+		from60 = max60.Int64 - rollup60BucketSec
+	}
+	if _, err := m.db.Exec(`INSERT INTO traffic_10m (ts,device,sub,proc,host,rule,chain,ip,up,down,minutes)
+		SELECT FLOOR(ts/600)*600, device, sub, proc, host, rule, chain, ip,
+		       SUM(up), SUM(down), COUNT(DISTINCT ts)
+		FROM traffic_minute WHERE ts >= ? AND ts < ?
+		GROUP BY FLOOR(ts/600)*600, device, sub, proc, host, rule, chain, ip
+		ON DUPLICATE KEY UPDATE up=VALUES(up), down=VALUES(down), minutes=VALUES(minutes)`, from10, cut10); err != nil {
+		return err
+	}
+	_, err := m.db.Exec(`INSERT INTO traffic_60m (ts,device,sub,proc,host,rule,chain,ip,up,down,minutes)
+		SELECT FLOOR(ts/3600)*3600, device, sub, proc, host, rule, chain, ip,
+		       SUM(up), SUM(down), SUM(minutes)
+		FROM traffic_10m WHERE ts >= ? AND ts < ?
+		GROUP BY FLOOR(ts/3600)*3600, device, sub, proc, host, rule, chain, ip
+		ON DUPLICATE KEY UPDATE up=VALUES(up), down=VALUES(down), minutes=VALUES(minutes)`, from60, cut60)
+	return err
+}
+
+func (m *mysqlStore) rollupLoop() {
+	for {
+		if err := m.rollup(time.Now()); err != nil {
+			log.Printf("rollup error: %v", err)
+		}
+		time.Sleep(rollupEvery)
+	}
 }
 
 var columnOf = map[string]string{
@@ -503,7 +569,7 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 
 	var up, down sql.NullInt64
 	row := m.db.QueryRow(fmt.Sprintf(`SELECT CAST(ROUND(COALESCE(SUM(up * %s),0)) AS SIGNED), CAST(ROUND(COALESCE(SUM(down * %s),0)) AS SIGNED)
-		FROM traffic_minute WHERE %s`, w, w, cond), args...)
+		FROM traffic_all WHERE %s`, w, w, cond), args...)
 	if err := row.Scan(&up, &down); err != nil {
 		return nil, 0, 0, false, err
 	}
@@ -512,8 +578,8 @@ func (m *mysqlStore) query(dim string, filters []filter, excludeDirect, weighted
 		limit = 200
 	}
 	q := fmt.Sprintf(`SELECT %s AS label, CAST(ROUND(SUM(up * %s)) AS SIGNED) AS u,
-		CAST(ROUND(SUM(down * %s)) AS SIGNED) AS d, COUNT(DISTINCT ts) AS m
-		FROM traffic_minute WHERE %s GROUP BY label ORDER BY (SUM(up * %s)+SUM(down * %s)) DESC LIMIT %d`,
+		CAST(ROUND(SUM(down * %s)) AS SIGNED) AS d, SUM(minutes) AS m
+		FROM traffic_all WHERE %s GROUP BY label ORDER BY (SUM(up * %s)+SUM(down * %s)) DESC LIMIT %d`,
 		col, w, w, cond, w, w, limit)
 	rows, err := m.db.Query(q, args...)
 	if err != nil {
@@ -570,7 +636,7 @@ func (m *mysqlStore) relatedNames(dim, cond string, args []any, w string) (map[s
 	q := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'(empty)') AS l,
 		COALESCE(NULLIF(%s,''),'(empty)') AS v,
 		CAST(ROUND(SUM((up + down) * %s)) AS SIGNED) AS t
-		FROM traffic_minute WHERE %s GROUP BY l, v ORDER BY l, t DESC`, selfCol, otherCol, w, cond)
+		FROM traffic_all WHERE %s GROUP BY l, v ORDER BY l, t DESC`, selfCol, otherCol, w, cond)
 	rows, err := m.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -608,7 +674,7 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN up ELSE 0 END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN down ELSE 0 END),0)) AS SIGNED)
-		FROM traffic_minute WHERE ` + cond + ` GROUP BY b ORDER BY b`
+		FROM traffic_all WHERE ` + cond + ` GROUP BY b ORDER BY b`
 		rows, err := m.db.Query(q, append([]any{from, step}, args...)...)
 		if err != nil {
 			return nil, err
@@ -645,7 +711,7 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 		CAST(ROUND(COALESCE(SUM(down * ` + w + `),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE up * ` + w + ` END),0)) AS SIGNED),
 		CAST(ROUND(COALESCE(SUM(CASE WHEN chain = 'DIRECT' THEN 0 ELSE down * ` + w + ` END),0)) AS SIGNED)
-		FROM traffic_minute WHERE ` + cond + ` GROUP BY b, l ORDER BY b`
+		FROM traffic_all WHERE ` + cond + ` GROUP BY b, l ORDER BY b`
 	qargs := make([]any, 0, 2+len(tops)+len(args))
 	qargs = append(qargs, from, step)
 	for _, t := range tops {
@@ -689,7 +755,7 @@ func (m *mysqlStore) series(filters []filter, excludeDirect, weighted bool, from
 func (m *mysqlStore) seriesTops(col, w, cond string, args []any) ([]string, error) {
 	q := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'(empty)') AS l,
 		CAST(ROUND(COALESCE(SUM(up * %s) + SUM(down * %s),0)) AS SIGNED) AS t
-		FROM traffic_minute WHERE %s GROUP BY l ORDER BY t DESC LIMIT %d`,
+		FROM traffic_all WHERE %s GROUP BY l ORDER BY t DESC LIMIT %d`,
 		col, w, w, cond, maxSeriesSegs)
 	rows, err := m.db.Query(q, args...)
 	if err != nil {
@@ -1589,6 +1655,7 @@ func main() {
 			*flush = 15 * time.Second
 		}
 		log.Printf("storage: mysql")
+		go my.rollupLoop()
 	} else {
 		log.Printf("storage: jsonl (%s)", *dir)
 	}
