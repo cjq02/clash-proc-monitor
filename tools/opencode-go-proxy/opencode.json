@@ -1,0 +1,15 @@
+{
+  "plugins": [
+    {
+      "package": "./plugins/opencode-go-proxy",
+      "options": {
+        "upstream": "opencode.ai",
+        "forwarder": "127.0.0.1:18082",
+        "models": [
+          "opencode-go/muse-ember-1.1",
+          "opencode-go/beam-contributor"
+        ]
+      }
+    }
+  ]
+}

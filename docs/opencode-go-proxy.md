@@ -36,6 +36,7 @@ opencode models | Select-String 'muse-ember|beam-contributor'
 
 - 需要 Go 工具链：A 机在 `%LOCALAPPDATA%\Programs\go\bin`（见根目录 `AGENTS.md`）。
 - 转发器零第三方依赖，也可以直接从 B 机拷 `go-proxy.exe`，但建议按下面源码自行编译。
+- **插件源码与配置模板已提交到本仓库**：`tools/opencode-go-proxy/plugin/index.js`（通用插件，不含名单/端口）和 `tools/opencode-go-proxy/opencode.json`（含 `plugins[].options` 模板）。B 机同步时直接从仓库复制，不要再手写插件。
 
 ---
 
@@ -124,7 +125,7 @@ for ($i=1; $i -le 30; $i++) {
 
 ## 3. OpenCode 插件 `opencode-go-proxy`（按配置名单改写到转发器）
 
-目录：`%USERPROFILE%\.config\opencode\plugins\opencode-go-proxy\index.js`（插件代码通用，不含模型名单/端口）：
+插件源码以仓库里的 `tools/opencode-go-proxy/plugin/index.js` 为准（通用代码，不含模型名单/端口；复制到 `%USERPROFILE%\.config\opencode\plugins\opencode-go-proxy\index.js`）：
 
 ```js
 // Route configured opencode.ai models through the local go-proxy forwarder.
@@ -163,7 +164,7 @@ export default {
 };
 ```
 
-在全局 `C:\Users\<用户>\.config\opencode\opencode.json` 的 `plugins` 数组里按对象形式配置（保留其它插件；**模型名单、转发器地址都在这里改**）：
+配置以仓库里的 `tools/opencode-go-proxy/opencode.json` 为模板（把它的 `plugins` 数组合并进全局 `opencode.json`；A 机把 `forwarder` 改成 `127.0.0.1:18099`）：
 
 ```jsonc
 "plugins": [
