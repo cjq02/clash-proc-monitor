@@ -169,6 +169,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 
 - **2026-12-01 全天改动在本机要做的全部事项（改名 / 补 `CPM_SUB_FILE` / 重编译 / 验收）见 `docs/CJQ-HOME-todo.md`；2026-12-02 00:36 已全部完成（配置改名并搬到仓库根、重编译、重启任务、四项验收通过）。**
+- **2026-12-24 直连规则同步完成**：两份规则扩展 `rlZcXK2ZXef7.yaml`（trojanflare）和 `rNSv2XkE5S4q.yaml`（xsus）都补齐了 `docs/direct-rules.yaml` 的剩余 5 条（`download.codebuddy.ai`、`openai.gallerycdn.vsassets.io`、`www.workbuddy.ai`、`w.hcaptcha.com`、`91.189.91.157:123`），`/api/rules` 的 `missing` 已空；重启 Clash Verge 后 5 条均进内核且在 `MATCH` 之前（#17–#21，MATCH #674）。注意本机 `DIRECT` 探测当时只有 `www.workbuddy.ai` 通（85ms），`download.codebuddy.ai` / `openai.gallerycdn.vsassets.io` 报 504、`w.hcaptcha.com` 报 503，且系统 DNS 被 mihomo fake-ip（`198.18.x.x`）接管，若后续发现 WorkBuddy / VS Code 更新变慢或失败，先按手册第 6 节回滚这几条
 - 仓库 / 二进制：`D:\Me\Git\clash-proc-monitor\clash-proc-monitor.exe`（`go build` 产物，已 gitignore）
 - 启动日志：`data\monitor.log`（启动器把 exe 的 **stderr** 重定向进去，Go 的 `log` 全走 stderr；**每次启动轮转**，上一轮在 `monitor.log.1`；stdout 另有 `monitor.log.out`）
 - 自启：计划任务 `clash-proc-monitor`，**登录时**触发，动作走 `wscript.exe //B //Nologo "D:\Me\Git\clash-proc-monitor\scripts\run-hidden.vbs" "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "D:\Me\Git\clash-proc-monitor\autostart\launch-18081.ps1" -LogFile "data\monitor.log"`（**任务动作不要直接 Execute `powershell.exe`**，Task Scheduler 交互会话会闪窗），失败自动重启 3 次
