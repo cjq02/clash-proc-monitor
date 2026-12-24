@@ -167,6 +167,7 @@ Clash Verge 里的位置：全局 Merge（`profiles/Merge.yaml`）加 `find-proc
   - 隧道状态：`Get-NetTCPConnection -LocalPort 13360 -State Listen`；日志 `autostart\mysql-tunnel.log`
 - mihomo secret 用 `D:\me\git\clash-proc-monitor\mihomo_secret.txt` 里的 64 位值（不是 B 机的 `set-your-secret`）
 - 配置：2026-12-01 起 `D:\me\docs\clash-proc-monitor` 已删除，配置/密码/启动脚本全部搬进仓库：`.env`、`mihomo_secret.txt`、`mysql_app_secret.txt` 在仓库根（**都在 `.gitignore`**），脚本在 `autostart\`。启动脚本只传 `-env-file "<仓库根>\.env"`，`launch-18081.ps1` 自己用 `$PSScriptRoot` 推出仓库根，只负责等 13360 隧道 + 检查 `CPM_MYSQL_DSN` 存在，然后把 exe 前台拉起。**改了 `.env` 要重启任务才生效**；`.env` 丢了脚本会直接 `throw`（否则程序静默退回 JSONL）。生成命令和脚本全文见 `docs/env-config.md`
+- **2026-12-24 OpenCode `muse-ember-1.1` 单独走代理完成**：按 `docs/opencode-muse-ember-proxy.md` 实施，但 A 机 `18082` 已被 SSH 隧道占用，故转发器监听 **`127.0.0.1:18099`**（源端口池仍 18083–18098），插件 `C:\Users\Lenovo\.config\opencode\plugins\muse-proxy\index.js` 的 http/ws 两处 URL 都写 18099；`opencode.json` 追加 `"plugins": ["./plugins/muse-proxy"]`；两份 Clash 规则扩展 `r8NQiTBofWqV.yaml` / `rl8bGW8gdCgl.yaml` prepend 最前面加 16 条 `SRC-PORT,18083..18098,Proxy`，重启 Clash Verge 生效。Startup `OpenCodeGoProxy.vbs` 隐藏拉起并写 `err.log`，无可见控制台。验收：`muse-ember-1.1` 回答 OK 且转发器日志出现 `POST /zen/go/v1/responses auth=... session=true`，Clash 连接中 `127.0.0.1:1808x -> 新加坡-PRO-SG1-流量倍率:1 > Proxy` 与 `198.18.x.x -> DIRECT` 并存，`hy4-flash` 直连且转发器日志行数不变
 
 ### 本机 B：CJQ-HOME（Windows 用户 Jacquin）
 

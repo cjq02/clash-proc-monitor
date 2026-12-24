@@ -59,6 +59,8 @@ Get-Content "$dir\err.log" -Tail 3
 
 参数默认值：`-listen 127.0.0.1:18082`、`-clash 127.0.0.1:7897`、`-port-start 18083`、`-port-count 16`；若本机 mixed 端口不是 7897，启动时加 `-clash 127.0.0.1:<端口>` 并同步改 Startup VBS。
 
+**A 机（CJQ-LAPTOP）2026-12-24 实测端口冲突**：`127.0.0.1:18082` 已被一条 SSH 隧道占用（`-L 127.0.0.1:18082:127.0.0.1:18080 cjq.tencent`），所以 A 机转发器监听改用 **`127.0.0.1:18099`**（Clash 源端口池仍是 18083–18098），第 3 步插件里的两处 URL 也同步改成 `18099`；B 机维持默认的 18082。A 机 Startup `OpenCodeGoProxy.vbs` 用 `WScript.Shell.Run(..., 0, False)` 隐藏启动并追加日志到 `%USERPROFILE%\.config\opencode\go-proxy\err.log`，不弹控制台窗口。
+
 **开机自启**：在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\OpenCodeGoProxy.vbs` 放（ASCII-only）：
 ```vbs
 ' Start opencode-go-proxy hidden at logon (routes only Muse Ember 1.1 via Clash proxy)
