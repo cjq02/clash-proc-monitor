@@ -293,7 +293,7 @@ export default {
 
 ---
 
-## 4. 验收（三层都过才算成功）
+## 4. 验收（四层都过才算成功）
 
 ```powershell
 # a) Muse Ember 能正常回答（直连时会报 RegionError）
