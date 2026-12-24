@@ -1,4 +1,4 @@
-# OpenCode 只给地区受限模型走代理（Muse Ember 1.1 / Beam Contributor）
+# OpenCode 地区受限模型走代理（`opencode-go-proxy` 插件）
 
 > 2026-12-24 在 CJQ-HOME 验证通过；同日 CJQ-LAPTOP 按此实施，并追加 `beam-contributor`。目标：使用 `opencode-go/muse-ember-1.1` 或 `opencode-go/beam-contributor` 时请求走海外代理，**其它模型一律国内直连**，并且不改动 OpenCode 原生登录态、不用静态 API Key。
 
@@ -7,7 +7,7 @@
 - Muse Ember 1.1（Meta）和 Beam Contributor 在 OpenCode Go 的模型目录里标了 `limited_regions: true`，中国大陆出口会报 `RegionError: This model is not available in your country`。
 - 但 `docs/direct-rules.yaml` 里有 `DOMAIN-SUFFIX,opencode.ai,DIRECT`（省额度、让其它 Go 模型直连），所以 `opencode.ai` 默认直连。
 - OpenCode 本身**没有「按模型指定代理」的配置**：`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 是进程级、按目标主机生效，而 `opencode-go` 全部模型都打同一个域名 `opencode.ai`。
-- 因此用「**本机转发器 + Clash 源端口规则 + OpenCode 插件**」实现按模型分流：插件只把受限模型（`muse-ember-1.1`、`beam-contributor`，名单集中在插件 `PROXIED_MODELS`）的请求改写到本机转发器，转发器固定源端口连 Clash，Clash 用 `SRC-PORT` 规则把这些连接强制送到海外代理组 `Proxy`，其余 `opencode.ai` 连接仍然命中 `DOMAIN-SUFFIX,opencode.ai,DIRECT`。
+- 因此用「**本机转发器 + Clash 源端口规则 + OpenCode 插件**」实现按模型分流：`opencode-go-proxy` 插件只把 `opencode.json` 的 `plugins[].options.models` 里配置的模型（如 `opencode-go/muse-ember-1.1`、`opencode-go/beam-contributor`）的请求改写到本机转发器，转发器固定源端口连 Clash，Clash 用 `SRC-PORT` 规则把这些连接强制送到海外代理组 `Proxy`，其余 `opencode.ai` 连接仍然命中 `DOMAIN-SUFFIX,opencode.ai,DIRECT`。**模型名单和转发器地址都在配置里，改配置 + `opencode reload` 即可，不用改插件代码。**
 
 ```text
 opencode-go/muse-ember-1.1  \
@@ -59,7 +59,7 @@ Get-Content "$dir\err.log" -Tail 3
 
 参数默认值：`-listen 127.0.0.1:18082`、`-clash 127.0.0.1:7897`、`-port-start 18083`、`-port-count 16`；若本机 mixed 端口不是 7897，启动时加 `-clash 127.0.0.1:<端口>` 并同步改 Startup VBS。
 
-**A 机（CJQ-LAPTOP）2026-12-24 实测端口冲突**：`127.0.0.1:18082` 已被一条 SSH 隧道占用（`-L 127.0.0.1:18082:127.0.0.1:18080 cjq.tencent`），所以 A 机转发器监听改用 **`127.0.0.1:18099`**（Clash 源端口池仍是 18083–18098），第 3 步插件里的两处 URL 也同步改成 `18099`；B 机维持默认的 18082。A 机 Startup `OpenCodeGoProxy.vbs` 用 `WScript.Shell.Run(..., 0, False)` 隐藏启动并追加日志到 `%USERPROFILE%\.config\opencode\go-proxy\err.log`，不弹控制台窗口。
+**A 机（CJQ-LAPTOP）2026-12-24 实测端口冲突**：`127.0.0.1:18082` 已被一条 SSH 隧道占用（`-L 127.0.0.1:18082:127.0.0.1:18080 cjq.tencent`），所以 A 机转发器监听改用 **`127.0.0.1:18099`**（Clash 源端口池仍是 18083–18098），第 3 步 `opencode.json` 的 `options.forwarder` 填 `127.0.0.1:18099`；B 机维持默认的 `127.0.0.1:18082`。A 机 Startup `OpenCodeGoProxy.vbs` 用 `WScript.Shell.Run(..., 0, False)` 隐藏启动并追加日志到 `%USERPROFILE%\.config\opencode\go-proxy\err.log`，不弹控制台窗口。
 
 **开机自启**：在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\OpenCodeGoProxy.vbs` 放（ASCII-only）：
 ```vbs
@@ -122,54 +122,66 @@ for ($i=1; $i -le 30; $i++) {
 
 ---
 
-## 3. OpenCode 插件（按模型改写到转发器）
+## 3. OpenCode 插件 `opencode-go-proxy`（按配置名单改写到转发器）
 
-目录：`%USERPROFILE%\.config\opencode\plugins\muse-proxy\index.js`（如已有目录直接放进去）：
+目录：`%USERPROFILE%\.config\opencode\plugins\opencode-go-proxy\index.js`（插件代码通用，不含模型名单/端口）：
 
 ```js
-// Route region-restricted opencode-go models (muse-ember-1.1,
-// beam-contributor) through the local go-proxy forwarder
-// (127.0.0.1:18082 -> Clash src-ports 18083-18098 -> overseas proxy node).
-// All other models keep their normal direct connection.
-//
-// The native opencode-go provider is untouched, so OpenCode manages the Go
-// session token and x-opencode-session header automatically.
-const PROXIED_MODELS = new Set(["muse-ember-1.1", "beam-contributor"]);
-
+// Route configured opencode.ai models through the local go-proxy forwarder.
+// Options come from opencode.json -> plugins[].options:
+//   upstream:  "opencode.ai"
+//   forwarder: "127.0.0.1:18082"  (A 机填 "127.0.0.1:18099")
+//   models:    ["opencode-go/muse-ember-1.1", "opencode-go/beam-contributor"]
+// Other models keep their normal direct connection. Native opencode-go auth
+// stays untouched.
 export default {
-  id: "muse-proxy",
+  id: "opencode-go-proxy",
   setup(ctx) {
+    const options = ctx.options ?? {};
+    const upstream = String(options.upstream ?? "opencode.ai").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+    const forwarder = String(options.forwarder ?? "127.0.0.1:18082").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+    const models = new Set(Array.isArray(options.models) ? options.models : []);
+    const shouldProxy = (model) => !!model && models.has(`${model.providerID}/${model.id}`);
+
     ctx.session.hook("http.request", (event) => {
-      const model = event.model;
       const req = event.request;
-      if (!model || model.providerID !== "opencode-go" || !PROXIED_MODELS.has(model.id)) return;
-      if (!req.url.startsWith("https://opencode.ai/")) return;
-      const target = "http://127.0.0.1:18082" + req.url.slice("https://opencode.ai".length);
+      if (!shouldProxy(event.model)) return;
+      if (!req.url.startsWith(`https://${upstream}/`)) return;
+      const target = `http://${forwarder}` + req.url.slice(`https://${upstream}`.length);
       const headers = new Headers(req.headers);
       const init = { method: req.method, headers };
       if (req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
       event.request = new Request(target, init);
     });
-    // 这些模型默认走 OpenAI Responses 的 WebSocket 通道
+    // These models may use the OpenAI Responses WebSocket channel by default.
     ctx.session.hook("experimental.ws.handshake", (event) => {
-      const model = event.model;
-      if (!model || model.providerID !== "opencode-go" || !PROXIED_MODELS.has(model.id)) return;
-      if (!event.url.startsWith("wss://opencode.ai/")) return;
-      event.url = "ws://127.0.0.1:18082" + event.url.slice("wss://opencode.ai".length);
+      if (!shouldProxy(event.model)) return;
+      if (!event.url.startsWith(`wss://${upstream}/`)) return;
+      event.url = `ws://${forwarder}` + event.url.slice(`wss://${upstream}`.length);
     });
   },
 };
 ```
 
-> A 机把上面两处 `18082` 都改成 `18099`（原因见第 1 步端口冲突说明）。以后再有新的地区受限模型，只需把模型 id 加进 `PROXIED_MODELS`，无需重启转发器或改 Clash 规则。
-
-在全局 `C:\Users\<用户>\.config\opencode\opencode.json` 里加（保留原有内容，只是追加数组项）：
+在全局 `C:\Users\<用户>\.config\opencode\opencode.json` 的 `plugins` 数组里按对象形式配置（保留其它插件；**模型名单、转发器地址都在这里改**）：
 
 ```jsonc
-"plugins": ["./plugins/muse-proxy"]
+"plugins": [
+  {
+    "package": "./plugins/opencode-go-proxy",
+    "options": {
+      "upstream": "opencode.ai",
+      "forwarder": "127.0.0.1:18082",   // A 机填 127.0.0.1:18099
+      "models": [
+        "opencode-go/muse-ember-1.1",
+        "opencode-go/beam-contributor"
+      ]
+    }
+  }
+]
 ```
 
-配置保存即热加载；必要时 `opencode service restart`。**不要**另外新建 provider 或复制 API Key——原生 `opencode-go` 会话 token 由 OpenCode 自己签发和刷新（形如 `Bearer st_...`，存于 SQLite 之外、会轮换，静态复制很快过期）。
+改完运行 `opencode reload`（必要时 `opencode service restart`）。以后新增地区受限模型只改 `options.models`（格式 `providerID/modelID`），不用动插件代码、转发器或 Clash 规则；若转发器改了监听端口，也只改 `options.forwarder`。**不要**另外新建 provider 或复制 API Key——原生 `opencode-go` 会话 token 由 OpenCode 自己签发和刷新（形如 `Bearer st_...`，存于 SQLite 之外、会轮换，静态复制很快过期）。
 
 ---
 
@@ -206,10 +218,10 @@ opencode run --model opencode-go/hy4-flash "Reply with OK"
 
 | 症状 | 原因 / 处理 |
 |---|---|
-| `RegionError: This model is not available in your country` | 插件没生效、模型 id 没加进 `PROXIED_MODELS`，或 WebSocket 分支没改写：确认 `plugins` 已含 `./plugins/muse-proxy`、`ws.handshake` 判断的是 `wss://`（不是 `https://`）、转发器日志有对应请求路径（如 `/inference/go/openai/v1/responses`） |
+| `RegionError: This model is not available in your country` | 插件没生效、模型没写进 `plugins[].options.models`（须为 `providerID/modelID`），或 WebSocket 分支没改写：确认 `plugins` 对象里的 `package` 是 `./plugins/opencode-go-proxy`、`opencode reload` 已执行、`ws.handshake` 判断的是 `wss://`（不是 `https://`）、转发器日志有对应请求路径（如 `/zen/go/v1/responses` 或 `/zen/go/v1/chat/completions`） |
 | `502 go-proxy error: EOF` / `ECONNRESET` | Clash Verge 刚重启 mixed 端口未就绪，或海外节点抖动；等 mixed 端口返回 200 再试，转发器已内置 3 次重试 |
 | 转发器报 `Only one usage of each socket address` | 源端口池耗尽（>16 并发）或 18083–18098 被别的程序占用；调大 `-port-count` 并同步增加 Clash `SRC-PORT` 行 |
 | 订阅更新后规则失效 | Clash Verge 规则扩展文件被重置，重新执行第 2 步插入 16 条 `SRC-PORT` |
 | `OpenCode Go requires an API key` | 说明另建了自定义 provider 且没填凭据；本方案不需要自定义 provider，删掉它、用原生 `opencode-go` |
 
-**回滚**：删掉 `opencode.json` 里的 `"./plugins/muse-proxy"`；停掉并删除 `go-proxy.exe` 与 `Startup\OpenCodeGoProxy.vbs`；从两份 Clash 规则扩展里删掉 16 行 `SRC-PORT,1808x,Proxy` 后重启 Clash Verge。
+**回滚**：删掉 `opencode.json` 里 `package` 为 `./plugins/opencode-go-proxy` 的插件项并 `opencode reload`；停掉并删除 `go-proxy.exe` 与 `Startup\OpenCodeGoProxy.vbs`；从两份 Clash 规则扩展里删掉 16 行 `SRC-PORT,1808x,Proxy` 后重启 Clash Verge。

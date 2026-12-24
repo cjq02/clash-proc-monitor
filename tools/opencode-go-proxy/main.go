@@ -4,7 +4,7 @@
 // proxy node without affecting any other opencode.ai traffic.
 //
 // Companion tool for OpenCode Go's Muse Ember 1.1 (Meta region restriction).
-// See docs/opencode-muse-ember-proxy.md for setup on both machines.
+// See docs/opencode-go-proxy.md for setup on both machines.
 // Zero third-party dependencies. Streams SSE + WebSocket upgrade responses.
 package main
 
