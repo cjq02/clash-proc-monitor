@@ -32,6 +32,7 @@
 1. **增量计算**：`seen[id]` 存上次的 `upload/download`，本次减去上次；新连接从 0 起算。
 1b. **落盘只写 dirty 桶**：`ingest` 标记 `dirty`，`takeDirty()` 取走并清空，避免每轮把全量桶重复写一遍。
 1c. **MySQL 用 upsert**：同一个桶多次 flush 会覆盖（`up=VALUES(up)`），所以幂等；JSONL 读取时按 key 去重达到同样效果。
+1d. **MySQL 两级汇总视图（2026-12-24 加）**：`traffic_minute` 是权威分钟表且**永不删除**；`schema-rollup.sql`（由 MySQL 管理员在服务器执行一次）建 `traffic_10m` / `traffic_60m` 和视图 `traffic_all`，C 端 `mysqlStore.rollupLoop()` 每 2 分钟增量把已关闭的桶卷上去（10m 从 minute 卷、60m 从 10m 卷），幂等。视图按 `7800`（2h10m）/ `172800`（48h）切三段：近 2h10m 分钟粒度（1h 曲线 step=60s）、2h10m..48h 用 10m 桶（today/24h）、更早用 60m 桶（week/month），全部维度（含 rule/ip/chain）都保留，所以过滤、倍率、关联列、分段曲线口径与分钟表一致；所有读 SQL 走 `FROM traffic_all`，`COUNT(DISTINCT ts)` 改为 `SUM(minutes)`（汇总行的 minutes 是折叠进去的分钟条目数，因此历史「分钟数」列比精确 distinct 分钟偏大，流量/字节数完全精确）。实测 `traffic_minute` 97 万行 → 视图约 15.6 万行，本月聚合从 4.8–8.9s 降到 1.4–2.0s。
 2. **负增量归零**：mihomo 计数器可能因为重启归零，`dUp < 0` 时按 0 处理，否则数据会被拉低。
 3. **连接消失**：从 `seen` 删除即可，已计的部分不会重复。
 4. **`process` 为空**归到 `unknown`，不要报错。
